@@ -14,16 +14,93 @@ from backend.app.services.tagger import write_tags
 STEPS = ["read", "backup", "sanitize", "lyrics", "language", "write"]
 
 
-async def fix_track(track_id: int, batch_id: str = None, progress_callback=None, clean_filenames: bool = False, lyrics_only: bool = False, local_only: bool = False, filenames_only: bool = False, language_only: bool = False) -> dict:
+def _detect_script_language(text: str) -> str:
+    """Detect language code from Unicode script ranges without network/LLM calls."""
+    if not text:
+        return ""
+    scripts = {
+        "tam": (0x0B80, 0x0BFF),
+        "tel": (0x0C00, 0x0C7F),
+        "mal": (0x0D00, 0x0D7F),
+        "kan": (0x0C80, 0x0CFF),
+        "hin": (0x0900, 0x097F),
+        "ben": (0x0980, 0x09FF),
+        "ara": (0x0600, 0x06FF),
+        "kor": (0xAC00, 0xD7AF),
+        "jpn": (0x3040, 0x30FF),
+        "rus": (0x0400, 0x04FF),
+    }
+    counts = {k: 0 for k in scripts}
+    for ch in text:
+        cp = ord(ch)
+        for code, (start, end) in scripts.items():
+            if start <= cp <= end:
+                counts[code] += 1
+                break
+    best_code, best_count = max(counts.items(), key=lambda x: x[1])
+    if best_count >= 3:
+        return best_code
+    return ""
+
+
+async def fix_track(
+    track_id: int, 
+    batch_id: str = None, 
+    progress_callback=None, 
+    clean_filenames: bool = False, 
+    lyrics_only: bool = False, 
+    local_only: bool = False, 
+    filenames_only: bool = False, 
+    language_only: bool = False,
+    custom_options: dict = None
+) -> dict:
     """
-    Run the full Fixer pipeline on a single track with precision stage timing.
+    Run the Fixer pipeline on a single track with granular stage configuration.
     """
-    if language_only:
-        local_only = True
-        clean_filenames = False
-    elif filenames_only:
-        local_only = True
-        clean_filenames = True
+    if custom_options:
+        metadata_mode = custom_options.get("metadata_mode", "ai")  # "ai" | "local" | "skip"
+        lyrics_mode = custom_options.get("lyrics_mode", "local")     # "fetch" | "local" | "skip"
+        sync_language = bool(custom_options.get("sync_language", False))
+        clean_filenames = bool(custom_options.get("rename_files", False))
+        purge_junk = bool(custom_options.get("purge_junk", True))
+        is_ai_job = (metadata_mode == "ai") or (lyrics_mode == "fetch")
+    else:
+        if language_only:
+            metadata_mode = "skip"
+            lyrics_mode = "skip"
+            sync_language = True
+            clean_filenames = False
+            purge_junk = False
+            is_ai_job = False
+        elif filenames_only:
+            metadata_mode = "skip"
+            lyrics_mode = "skip"
+            sync_language = False
+            clean_filenames = True
+            purge_junk = False
+            is_ai_job = False
+        elif lyrics_only:
+            metadata_mode = "skip"
+            lyrics_mode = "fetch"
+            sync_language = False
+            clean_filenames = False
+            purge_junk = False
+            is_ai_job = True
+        elif local_only:
+            metadata_mode = "local"
+            lyrics_mode = "local"
+            sync_language = False
+            clean_filenames = clean_filenames
+            purge_junk = True
+            is_ai_job = False
+        else:
+            metadata_mode = "ai"
+            lyrics_mode = "fetch"
+            sync_language = True
+            clean_filenames = clean_filenames
+            purge_junk = True
+            is_ai_job = True
+
     db = await get_db()
     stage_start = time.time()
     
@@ -131,7 +208,7 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
         await db.commit()
         await notify("backup", "done")
 
-        if not lyrics_only and not local_only:
+        if metadata_mode == "ai":
             # ── Step 3: SANITIZE ──
             await notify("sanitize", "running", "Performing forensic identification...")
             from backend.app.services.master_llm import process_song_full
@@ -178,33 +255,39 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
             # Final filter for keys we don't want to persist from AI
             cleaned_tags = {k: v for k, v in cleaned_result.items() if k.lower() not in {ik.lower() for ik in INTERNAL_KEYS}}
             await notify("sanitize", "done")
-        else:
-            msg = "Language sync only" if language_only else ("Fix filenames only" if filenames_only else ("Skipped in lyrics-only mode" if lyrics_only else "Local standardization only"))
-            await notify("sanitize", "done", msg)
-            if language_only:
-                cleaned_tags = dict(all_text_tags) # Keep existing tags EXACTLY as they are
-            else:
-                cleaned_tags = pre_cleaned_tags
-            
-            # Local Suggested Filename Generator
+        elif metadata_mode == "local":
+            await notify("sanitize", "done", "Local standardization only")
+            cleaned_tags = pre_cleaned_tags
             suggested_filename = None
             if clean_filenames:
                 from backend.app.services.tagger import _flatten_tag
-                # Prioritize cleaned tags if available, else original
                 title = cleaned_tags.get("title") or original_tags.get("title")
                 artist = cleaned_tags.get("artist") or original_tags.get("artist")
-                
                 if title and artist:
                     suggested_filename = f"{_flatten_tag(title)} - {_flatten_tag(artist)}"
                 elif title:
                     suggested_filename = _flatten_tag(title)
                 elif artist:
                     suggested_filename = f"Unknown - {_flatten_tag(artist)}"
-            
+            language = row["language"] or ""
+        else:
+            await notify("sanitize", "done", "Skipped metadata correction")
+            cleaned_tags = dict(all_text_tags)
+            suggested_filename = None
+            if clean_filenames:
+                from backend.app.services.tagger import _flatten_tag
+                title = cleaned_tags.get("title") or original_tags.get("title")
+                artist = cleaned_tags.get("artist") or original_tags.get("artist")
+                if title and artist:
+                    suggested_filename = f"{_flatten_tag(title)} - {_flatten_tag(artist)}"
+                elif title:
+                    suggested_filename = _flatten_tag(title)
+                elif artist:
+                    suggested_filename = f"Unknown - {_flatten_tag(artist)}"
             language = row["language"] or ""
 
         # ── Step 4: LYRICS ──
-        if not local_only:
+        if lyrics_mode == "fetch":
             await notify("lyrics", "running", "Fetching lyrics...")
 
             # 1. Check for local sidecar .lrc first!
@@ -214,9 +297,6 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
                 lyrics = sidecar
                 await notify("lyrics", "done", "Loaded from local sidecar .lrc")
             else:
-                # In lyrics_only mode, cleaned_tags is the pre-cleaned (but still potentially dirty)
-                # version. Strip common junk patterns from album/title before sending to LRCLIB
-                # so the lookup has the best chance of matching.
                 import re
                 _OST_JUNK = re.compile(
                     r"\s*(\(|\-)\s*(Original Motion Picture Soundtrack|Original Soundtrack|"
@@ -237,7 +317,6 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
                     
                 _SENTINEL_WORDS = {"LYRICS_NOT_FOUND", "INSTRUMENTAL"}
                 if not lyrics or not lyrics.strip():
-                    # Always use dedicated grounded fetch_lyrics_llm to ensure full, complete multi-verse lyrics
                     lyrics = await fetch_lyrics_llm(
                         artist=cleaned_tags.get("artist", "") or lrclib_artist,
                         title=lrclib_title or cleaned_tags.get("title", ""),
@@ -245,29 +324,58 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
                         language=language,
                     )
                 await notify("lyrics", "done")
-        else:
-            # In local_only mode, check if sidecar .lrc exists
+            if lyrics:
+                from backend.app.services.local_cleaner import standardize_lrc
+                lyrics = standardize_lrc(lyrics)
+        elif lyrics_mode == "local":
             from backend.app.services.scanner import find_sidecar_lrc
             sidecar = find_sidecar_lrc(track_path)
             if sidecar:
                 lyrics = sidecar
                 await notify("lyrics", "done", "Imported from local sidecar .lrc")
             else:
-                await notify("lyrics", "done", "Skipped (Local only)")
                 lyrics = original_tags.get("lyrics", "")
+                await notify("lyrics", "done", "Standardized existing lyrics locally (No AI)")
+            if lyrics:
+                from backend.app.services.local_cleaner import standardize_lrc
+                lyrics = standardize_lrc(lyrics)
+        else:
+            await notify("lyrics", "done", "Skipped lyrics processing")
+            lyrics = original_tags.get("lyrics", "")
 
         # ── Step 5: LANGUAGE ──
+        if sync_language:
+            if not language or language.lower() in ("und", "undetermined", ""):
+                text_corpus = f"{cleaned_tags.get('title', '')} {cleaned_tags.get('artist', '')} {lyrics[:200] if lyrics else ''}"
+                detected_code = _detect_script_language(text_corpus)
+                if detected_code:
+                    language = detected_code
+                elif is_ai_job:
+                    try:
+                        from backend.app.services.language import detect_language
+                        language = await detect_language(cleaned_tags, lyrics)
+                    except Exception:
+                        language = row["language"] or ""
+                else:
+                    language = row["language"] or ""
+            await notify("language", "done", f"Language: {language}" if language else "Language preserved")
+        else:
+            language = row["language"] or ""
+            await notify("language", "done", "Skipped language sync")
+
         # ── Step 6: WRITE ──
         await notify("write", "running")
         
         # AGGRESSIVE RAW TAG JUNK PURGE
-        # By default, Mutagen only edits predefined human fields and leaves random custom fields untouched.
-        # This will deliberately locate custom raw fields with junk and pass `{ "field": "" }` to tagger.py
-        # which acts as an explicit DEL command.
         from backend.app.services.scanner import _check_junk
         raw_tags_to_purge = {}
-        if not language_only and not lyrics_only:
+        if purge_junk:
             for k, val in raw_before.items():
+                k_str = str(k)
+                v_str = str(val[0]) if isinstance(val, list) and val else str(val)
+                if _check_junk(k_str) or _check_junk(v_str):
+                    if k_str.lower() not in ["title", "artist", "album", "genre", "year", "composer", "comment", "language"]:
+                        raw_tags_to_purge[k_str] = ""
                 k_str = str(k)
                 v_str = str(val[0]) if isinstance(val, list) and val else str(val)
                 # Keep standard frames out of this, they are handled natively.
@@ -323,15 +431,16 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
         IGNORE_KEYS = {"has_junk", "has_lyrics", "last_scanned", "path", "filename", "duration", "suggested_filename", "current_filename", "parent_folder", "discovery_result", "research_context"}
         tags_to_write = {k: v for k, v in cleaned_tags.items() if k not in IGNORE_KEYS}
 
-        # ONLY Write to file if it was actually fetched or we are applying local rules. Lyrics-only or local skip is respected.
-        if (lyrics or not lyrics_only) or local_only:
+        # Write to file if tags or lyrics were modified or local rules applied
+        should_write = (metadata_mode != "skip") or (lyrics_mode != "skip") or sync_language or purge_junk or clean_filenames
+        if should_write or (lyrics or not lyrics_only) or local_only:
             success = write_tags(final_path, tags_to_write, lyrics, language, raw_tags=raw_tags_to_purge)
             if not success:
                 await notify("write", "error", "File system error.")
                 return {"success": False, "error": "Write failed"}
             
             # Post-write native sync logic
-            if language:
+            if language and sync_language:
                 from backend.app.services.tagger import append_language_genre, _get_full_lang
                 if full_lang := _get_full_lang(language):
                     append_language_genre(final_path, full_lang)
@@ -365,8 +474,8 @@ async def fix_track(track_id: int, batch_id: str = None, progress_callback=None,
             (json.dumps(changed_tags), json.dumps(raw_after_audit), duration, history_id),
         )
 
-        fix_type = 'rename' if filenames_only else ('local' if local_only else ('lyrics' if lyrics_only else 'llm'))
-        count_field = "local_fix_count" if (local_only or filenames_only) else "llm_fix_count"
+        fix_type = 'custom' if custom_options else ('rename' if filenames_only else ('local' if local_only else ('lyrics' if lyrics_only else 'llm')))
+        count_field = "llm_fix_count" if is_ai_job else "local_fix_count"
 
         final_title = final_summary.get("title") or cleaned_tags.get("title") or original_tags.get("title") or ""
         final_artist = final_summary.get("artist") or cleaned_tags.get("artist") or original_tags.get("artist") or ""

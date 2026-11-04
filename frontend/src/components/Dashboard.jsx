@@ -4,6 +4,7 @@ import TrackTable from './TrackTable';
 import Filters from './Filters';
 import ConfirmModal from './ConfirmModal';
 import TrackMetadataModal from './TrackMetadataModal';
+import CustomFixModal from './CustomFixModal';
 
 export default function Dashboard() {
   const tracks = useTracksContext();
@@ -13,6 +14,7 @@ export default function Dashboard() {
   const [groupBy, setGroupBy] = useState(''); // Grouping state
   const [cleanFilenames, setCleanFilenames] = useState(false);
   const [modal, setModal] = useState(null); // { type, title, message, onConfirm }
+  const [isCustomFixOpen, setIsCustomFixOpen] = useState(false);
 
   const handleSelectAll = () => {
     if (selected.size === tracks.tracks.length) {
@@ -150,6 +152,17 @@ export default function Dashboard() {
     });
   };
 
+  const handleCustomFixConfirm = async (customOptions) => {
+    setIsCustomFixOpen(false);
+    if (selected.size === 0) return;
+    try {
+      await fixer.fix(Array.from(selected), { custom_options: customOptions }, tracks.reload);
+      setSelected(new Set());
+    } catch (e) {
+      console.error('Custom fix failed:', e);
+    }
+  };
+
   return (
     <div className="space-y-3 animate-fade-in relative">
       {/* Header Bar with Always-Visible File Fixing & Library Action Buttons */}
@@ -230,7 +243,29 @@ export default function Dashboard() {
           </div>
 
           {/* Group 2: Local & Manual Tag Tools */}
-          <div className="grid grid-cols-4 sm:flex items-center gap-1 bg-surface-1 p-1 rounded-xl border border-surface-4 w-full sm:w-auto">
+          <div className="grid grid-cols-5 sm:flex items-center gap-1 bg-surface-1 p-1 rounded-xl border border-surface-4 w-full sm:w-auto">
+            <button
+              onClick={() => setIsCustomFixOpen(true)}
+              disabled={selected.size === 0 || fixer.isFixing}
+              className="btn-secondary justify-center !px-1.5 sm:!px-2.5 !py-1.5 !text-[10px] sm:!text-xs shrink-0 disabled:opacity-45 disabled:cursor-not-allowed border-indigo-500/30 hover:border-indigo-500/50"
+              title="Selective Custom Fix (Configure exactly what AI / Local functions touch)"
+            >
+              <div className="flex items-center justify-center gap-1 sm:gap-1.5 font-bold whitespace-nowrap text-indigo-400">
+                <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="1" y1="14" x2="7" y2="14" />
+                  <line x1="9" y1="8" x2="15" y2="8" />
+                  <line x1="17" y1="16" x2="23" y2="16" />
+                </svg>
+                <span>Custom Fix {selected.size > 0 ? `(${selected.size})` : ''}</span>
+              </div>
+            </button>
+
             <button
               onClick={handleLocalFix}
               disabled={selected.size === 0}
@@ -411,6 +446,15 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+
+      {/* Custom Selective Fix Modal */}
+      <CustomFixModal
+        isOpen={isCustomFixOpen}
+        selectedCount={selected.size}
+        onClose={() => setIsCustomFixOpen(false)}
+        onConfirm={handleCustomFixConfirm}
+        isFixing={fixer.isFixing}
+      />
 
       {/* Metadata Modal */}
       {modalTracks && (

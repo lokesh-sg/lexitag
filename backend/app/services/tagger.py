@@ -87,11 +87,13 @@ def _parse_lrc_to_sylt(lrc_text):
             
         # Text is everything after the last ]
         text = re.sub(r'\[\d+:\d+(?:\.\d+)?\]', '', line).strip()
+        # Clean inline word-timestamps for SYLT frame text while preserving singer/voice indicators
+        clean_text = re.sub(r'<[^>]+>', '', text).strip()
         
         for m, s in timestamps:
             try:
                 ms = int(int(m) * 60000 + float(s) * 1000)
-                entries.append((text, ms))
+                entries.append((clean_text, ms))
             except Exception:
                 continue
             
@@ -189,6 +191,14 @@ def write_tags(filepath: str, tags: dict, lyrics: str = "", language: str = "", 
         elif not isinstance(lyrics, (str, bytes)) and lyrics is not None:
             lyrics = str(lyrics)
 
+        # Standardize lyrics (removes non-standard x- headers, cleans voice prefixes, etc.)
+        if lyrics:
+            try:
+                from backend.app.services.local_cleaner import standardize_lrc
+                lyrics = standardize_lrc(lyrics)
+            except Exception:
+                pass
+
         if ext == ".mp3":
             res = _write_id3(filepath, tags, lyrics, language, raw_tags)
         elif ext == ".flac":
@@ -199,6 +209,16 @@ def write_tags(filepath: str, tags: dict, lyrics: str = "", language: str = "", 
             res = _write_wav(filepath, tags, lyrics, language, raw_tags)
         else:
             res = _write_generic(filepath, tags, lyrics, language, raw_tags)
+
+        # If writing succeeded and sidecar .lrc exists, keep it in sync with standardized lyrics
+        if res and lyrics:
+            try:
+                from backend.app.services.scanner import find_sidecar_lrc_path
+                sidecar_path = find_sidecar_lrc_path(filepath)
+                if sidecar_path and sidecar_path.is_file():
+                    sidecar_path.write_text(lyrics, encoding="utf-8")
+            except Exception as e:
+                print(f"[tagger] Error updating sidecar LRC for {filepath}: {e}")
         try:
             from backend.app.services.fs_watcher import suppress_path
             suppress_path(filepath)

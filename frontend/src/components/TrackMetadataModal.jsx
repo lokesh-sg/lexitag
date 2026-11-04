@@ -7,6 +7,7 @@ import {
 import { useFixerContext } from '../contexts/AppContext';
 import HistoryDiffModal from './HistoryDiffModal';
 import ConfirmDialog from './ConfirmDialog';
+import CustomFixModal from './CustomFixModal';
 
 export default function TrackMetadataModal({ tracks, onClose, onUpdated, initialAction = null }) {
   const fixer = useFixerContext();
@@ -16,6 +17,7 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
   const [history, setHistory] = useState([]);
   const [isAuditing, setIsAuditing] = useState(false);
   const [selectedHistoryEntry, setSelectedHistoryEntry] = useState(null);
+  const [isCustomFixOpen, setIsCustomFixOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState({
     isOpen: false,
     title: '',
@@ -272,6 +274,15 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleCustomFixConfirm = (customOptions) => {
+    setIsCustomFixOpen(false);
+    const trackIds = tracks.map(t => t.id);
+    fixer.fix(trackIds, { custom_options: customOptions }, () => {
+      loadData();
+      onUpdated && onUpdated();
+    });
   };
 
   const handleFixFilenames = () => {
@@ -867,6 +878,25 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
                         </button>
                       )}
                       <button 
+                        onClick={() => setIsCustomFixOpen(true)}
+                        disabled={fixer.isFixing || saving}
+                        className="btn-secondary !text-[10px] sm:!text-[11px] !py-1.5 !px-2 sm:!px-3 flex items-center justify-center gap-1 sm:gap-2 group flex-1 sm:flex-initial whitespace-nowrap border-indigo-500/30 text-indigo-400"
+                        title="Selective Custom Fix (Choose what AI / Local functions touch)"
+                      >
+                        <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="4" y1="21" x2="4" y2="14" />
+                          <line x1="4" y1="10" x2="4" y2="3" />
+                          <line x1="12" y1="21" x2="12" y2="12" />
+                          <line x1="12" y1="8" x2="12" y2="3" />
+                          <line x1="20" y1="21" x2="20" y2="16" />
+                          <line x1="20" y1="12" x2="20" y2="3" />
+                          <line x1="1" y1="14" x2="7" y2="14" />
+                          <line x1="9" y1="8" x2="15" y2="8" />
+                          <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                        <span>Custom Fix {tracks.length > 1 ? `(${tracks.length})` : ''}</span>
+                      </button>
+                      <button 
                         onClick={handleLocalFix}
                         disabled={fixer.isFixing || saving}
                         className="btn-secondary !text-[10px] sm:!text-[11px] !py-1.5 !px-2 sm:!px-3 flex items-center justify-center gap-1 sm:gap-2 group flex-1 sm:flex-initial whitespace-nowrap"
@@ -1358,6 +1388,15 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
           );
         })()}
       </div>
+
+      {/* Custom Selective Fix Modal */}
+      <CustomFixModal
+        isOpen={isCustomFixOpen}
+        selectedCount={tracks.length}
+        onClose={() => setIsCustomFixOpen(false)}
+        onConfirm={handleCustomFixConfirm}
+        isFixing={fixer.isFixing}
+      />
 
       {/* In-app Confirmation Dialog */}
       <ConfirmDialog

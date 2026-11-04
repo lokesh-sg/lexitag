@@ -61,6 +61,7 @@ LexiTag scans your local audio files, strips spam and promotional watermarks fro
 - **Junk Removal**: Strips embedded download-site URLs, watermarks, promotional tags, and comment spam using built-in and custom cleanup rules.
 - **AI Tag Lookup**: Identifies missing or corrupted track titles, artists, albums, release years, genres, composers, and languages using your configured LLM provider (Google Gemini, OpenAI-compatible APIs, or Anthropic Claude).
 - **Three-Stage Pipeline**: Runs local cleanup rules first, queries the LLM with filename and folder context second, and re-runs local cleanup rules on the returned metadata so watermark strings never slip back in.
+- **Selective Custom Fix**: Granular modal allowing users to independently configure AI, local zero-token cleaning, or bypass for metadata, lyrics, language detection, junk purge, and file renaming.
 
 ### Album Art Gallery
 - Browse cover art by **Album**, **Artist**, **Folder**, or **Flat Track List**.
@@ -70,7 +71,8 @@ LexiTag scans your local audio files, strips spam and promotional watermarks fro
 
 ### Lyrics Management
 - Fetches time-synced (`.lrc`) and plain-text lyrics from LRCLIB, with web search fallback for regional and soundtrack releases.
-- Automatically detects existing `.lrc` sidecar files on disk (`Sidecar (.lrc) Only` filter) and lets you embed them directly into audio tags with one click.
+- **LRC Standardization**: Cleans proprietary base64/JSON header bloat from `.lrc` text, preserving standard headers, vocal tags (`v1:`, `v2:`), and timestamp alignment for seamless playback in Jellyfin and Symfonium.
+- **Sidecar Synchronization**: Automatically detects adjacent `.lrc` sidecars (`Sidecar (.lrc) Only` filter), synchronizes edits between audio tags and disk sidecars, and supports 1-click embedding.
 
 ### Real-Time Filesystem Monitor (Live Watch) & Auto-Scan
 - **Live Filesystem Watcher**: Monitors your library folders in the background and automatically indexes newly added or deleted audio files within seconds.
@@ -189,6 +191,6 @@ Settings can be configured via `.env` or directly in the web UI under **Settings
 
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
-**Latest Release: [v0.1.9 (Build 20261022)](CHANGELOG.md#019--2026-10-22-build-20261022)** — Adaptive Mobile & Multi-Viewport Responsive UI, Real-Time Filesystem Monitor (Live Watch), Database & Old Path Cleanup, Dedicated Settings Page, Recently Added Filter & Sorting, and Dependency Security Updates.
+**Latest Release: [v0.1.9 (Build 20261103)](CHANGELOG.md#019--2026-11-03-build-20261103)** — Granular Selective Custom Fix Modal, LRC Header Standardization, Zero-Token Script Language Detection, and Sidecar LRC Sync.
 
 

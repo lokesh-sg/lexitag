@@ -841,8 +841,8 @@ async def local_fix_tracks(update: LocalFixRequest):
             continue
 
         # 2. Extract and Deep-Clean tags using Local Heuristics
-        from backend.app.services.local_cleaner import pre_clean_tags, clean_value
-        from backend.app.services.scanner import fetch_raw_tags, _check_junk
+        from backend.app.services.local_cleaner import pre_clean_tags, clean_value, standardize_lrc
+        from backend.app.services.scanner import fetch_raw_tags, _check_junk, find_sidecar_lrc
         
         raw_before_audit = fetch_raw_tags(path).get("tags", {})
         
@@ -868,11 +868,11 @@ async def local_fix_tracks(update: LocalFixRequest):
         }
         tags = pre_clean_tags(raw_tags)
         
-        # Also clean lyrics if present
-        raw_lyrics = file_data.get("lyrics", "")
+        # Also clean and standardize lyrics if present
+        raw_lyrics = file_data.get("lyrics", "") or find_sidecar_lrc(path)
         clean_lyrics = ""
         if raw_lyrics:
-            clean_lyrics = clean_value(raw_lyrics, "USLT")
+            clean_lyrics = standardize_lrc(raw_lyrics)
         
         # 3. Write back with standardized tagger
         success = write_tags(

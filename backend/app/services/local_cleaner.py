@@ -72,6 +72,69 @@ JUNK_PRONE_FRAMES = {
     "TPUB", "TOPE", "TCOM", "COMM", "USLT", "TIT3", "comment", "lyrics", "composer", "encodedby",
 }
 
+# Standard LRC ID tags recognized by players (ti, ar, al, au, length, by, offset, re, ve)
+STD_LRC_HEADERS = {"ti", "ar", "al", "au", "length", "by", "offset", "re", "ve"}
+_LRC_TS_PATTERN = re.compile(r'\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]')
+_LRC_HEADER_PATTERN = re.compile(r'^\s*\[([a-zA-Z0-9_-]+)\s*:\s*(.*?)\s*\]\s*$')
+
+
+def standardize_lrc(lrc_text: str) -> str:
+    """Standardize LRC lyrics:
+    - Removes non-standard header tags on top (e.g. [x-romaji-words:...], [x-romaji:...], [hash:...], [id:...])
+      which break players like Jellyfin and Symfonium.
+    - Preserves standard LRC headers ([ti:...], [ar:...], [al:...], [au:...], [length:...], [by:...], [offset:...], [re:...], [ve:...]).
+    - Preserves voice prefixes (e.g. v1:, v2:) and word sync for clients that support multi-singer display (e.g. Symfonium).
+    - Purges any stray [x-...] tags throughout the file.
+    - Standardizes spacing and layout.
+    """
+    if not lrc_text or not isinstance(lrc_text, str):
+        return lrc_text or ""
+
+    lines = lrc_text.splitlines()
+    first_ts_idx = -1
+    for idx, line in enumerate(lines):
+        if _LRC_TS_PATTERN.search(line):
+            first_ts_idx = idx
+            break
+
+    cleaned_lines = []
+    if first_ts_idx != -1:
+        # 1. Header section (lines preceding the first timed line)
+        for line in lines[:first_ts_idx]:
+            m = _LRC_HEADER_PATTERN.match(line)
+            if m:
+                tag, val = m.group(1).lower(), m.group(2).strip()
+                if tag in STD_LRC_HEADERS and val:
+                    # Clean parenthetical promotional source/cache junk from header value (e.g. [by:Mornye (source: Zarz-LRC (cached))])
+                    val = re.sub(r'\s*\([^)]*source:[^)]*\)', '', val, flags=re.IGNORECASE).strip()
+                    val = re.sub(r'\s*\([^)]*cached[^)]*\)', '', val, flags=re.IGNORECASE).strip()
+                    val = re.sub(r'[\(\)]+$', '', val).strip()
+                    if val:
+                        cleaned_lines.append(f"[{tag}:{val}]")
+
+        if cleaned_lines:
+            cleaned_lines.append("")  # Clean separation between headers and timed lyrics
+
+        # 2. Timed lyrics section (from first timestamp onwards)
+        for line in lines[first_ts_idx:]:
+            line_str = line.strip()
+            if not line_str:
+                continue
+            # Drop proprietary non-standard tags like [x-romaji...] or base64 lines
+            if re.match(r'^\s*\[x-[^\]]+\]', line_str, re.IGNORECASE):
+                continue
+            cleaned_lines.append(line_str)
+    else:
+        # Plain text or non-timed lyrics: purge any [x-...] tags and return clean text
+        for line in lines:
+            line_str = line.strip()
+            if not line_str or re.match(r'^\s*\[x-[^\]]+\]', line_str, re.IGNORECASE):
+                continue
+            cleaned_lines.append(line_str)
+
+    return "\n".join(cleaned_lines).strip()
+
+
 def clean_value(val: str, key: str = None) -> str:
     """Apply local heuristics to clean a metadata value."""
     if not val or not isinstance(val, str):
@@ -80,6 +143,10 @@ def clean_value(val: str, key: str = None) -> str:
     val_strip = val.strip()
     if not val_strip:
         return ""
+
+    # Lyrics standardization: for USLT/LYRICS frames, apply LRC standardization
+    if key and any(k in key.upper() for k in ("USLT", "LYRICS", "SYLT")):
+        return standardize_lrc(val_strip)
 
     # Rule 1: Pure URL Check
     if _url_regex.match(val_strip):

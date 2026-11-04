@@ -115,6 +115,7 @@ class FixRequest(BaseModel):
     local_only: bool = False
     filenames_only: bool = False
     language_only: bool = False
+    custom_options: Optional[dict] = None
     job_id: Optional[str] = None
 
 

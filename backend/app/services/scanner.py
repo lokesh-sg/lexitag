@@ -28,20 +28,14 @@ def _check_junk(text: str) -> bool:
     return False
 
 
-def find_sidecar_lrc(filepath: str) -> str:
-    """Check if a sidecar .lrc file exists next to the audio file and return its content."""
+def find_sidecar_lrc_path(filepath: str) -> Path | None:
+    """Find the Path to a sidecar .lrc file next to the audio file, if it exists."""
     try:
         p = Path(filepath)
         # 1. Exact stem match: SongName.lrc
         exact_lrc = p.with_suffix(".lrc")
         if exact_lrc.is_file():
-            for enc in ("utf-8", "utf-8-sig", "latin-1", "utf-16"):
-                try:
-                    content = exact_lrc.read_text(encoding=enc).strip()
-                    if content:
-                        return content
-                except (UnicodeDecodeError, UnicodeError):
-                    continue
+            return exact_lrc
 
         # 2. Case-insensitive stem match in parent folder
         stem_lower = p.stem.lower()
@@ -49,15 +43,23 @@ def find_sidecar_lrc(filepath: str) -> str:
             for sibling in p.parent.iterdir():
                 if sibling.is_file() and sibling.suffix.lower() == ".lrc":
                     if sibling.stem.lower() == stem_lower:
-                        for enc in ("utf-8", "utf-8-sig", "latin-1", "utf-16"):
-                            try:
-                                content = sibling.read_text(encoding=enc).strip()
-                                if content:
-                                    return content
-                            except (UnicodeDecodeError, UnicodeError):
-                                continue
+                        return sibling
     except Exception as e:
-        print(f"[scanner] Error checking sidecar LRC for {filepath}: {e}")
+        print(f"[scanner] Error checking sidecar LRC path for {filepath}: {e}")
+    return None
+
+
+def find_sidecar_lrc(filepath: str) -> str:
+    """Check if a sidecar .lrc file exists next to the audio file and return its content."""
+    lrc_path = find_sidecar_lrc_path(filepath)
+    if lrc_path:
+        for enc in ("utf-8", "utf-8-sig", "latin-1", "utf-16"):
+            try:
+                content = lrc_path.read_text(encoding=enc).strip()
+                if content:
+                    return content
+            except (UnicodeDecodeError, UnicodeError):
+                continue
     return ""
 
 

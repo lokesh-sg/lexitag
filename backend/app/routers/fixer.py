@@ -143,7 +143,8 @@ async def start_fix(request: FixRequest):
         "lyrics_only": request.lyrics_only,
         "local_only": request.local_only,
         "filenames_only": request.filenames_only,
-        "language_only": request.language_only
+        "language_only": request.language_only,
+        "custom_options": request.custom_options,
     }
     registry.start_job(job_id, request.track_ids, settings=settings)
 
@@ -185,7 +186,8 @@ async def start_fix(request: FixRequest):
                     lyrics_only=job_cfg.get("lyrics_only", False), 
                     local_only=job_cfg.get("local_only", False),
                     filenames_only=job_cfg.get("filenames_only", False),
-                    language_only=job_cfg.get("language_only", False)
+                    language_only=job_cfg.get("language_only", False),
+                    custom_options=job_cfg.get("custom_options")
                 )
                 await asyncio.sleep(0.4) # Consistent delay
             

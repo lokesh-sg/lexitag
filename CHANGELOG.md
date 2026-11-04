@@ -6,6 +6,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.9] — 2026-11-03 (Build 20261103)
+
+### Added
+- **Selective Custom Fix Workflow (`CustomFixModal.jsx`)** — Added a granular fix modal enabling users to selectively customize and toggle operations per batch or individual track, preventing unwanted tag or lyric overwrites:
+  - Independent metadata mode controls for core tags (`title`, `artist`, `album`, `year`, `genre`): choose between AI-assisted tag inference, local zero-token cleaning, or leave untouched.
+  - Independent lyrics mode controls: choose between local zero-token cleaning and RFC standardization, full AI/web lyrics lookup, or skip lyrics entirely.
+  - Zero-token script/language detection and synchronization: detects language scripts (Tamil, Telugu, Hindi, Malayalam, Japanese, Korean, Cyrillic, Arabic) and syncs language tags locally without consuming LLM API tokens.
+  - Local junk and watermark purge toggle for comment, composer, copyright, and promotional tags.
+  - Target file renaming toggle based on library structure conventions.
+  - One-click configuration presets: Full Automation, Local Clean Only, Lyrics Only, and Metadata Only.
+  - Seamlessly integrated into both the main Library action toolbar and the single-track inspection dialog.
+- **LRC Standardization Engine (`standardize_lrc`)** — Added an RFC-compliant LRC sanitizer in `local_cleaner.py` and tag write workflows:
+  - Automatically identifies and strips non-standard, base64-encoded, and JSON proprietary header bloat (such as `[x-romaji...]`, `[x-karaoke...]`, and unsupported sync metadata) that causes parser failures in media servers (Jellyfin) and playback clients (Symfonium).
+  - Preserves standard ID tags (`[ar:]`, `[al:]`, `[ti:]`, `[au:]`, `[by:]`, `[length:]`, `[offset:]`), vocal indicators (`v1:`, `v2:`), and `<mm:ss.xx>` timestamps.
+  - Enforces proper spacing between headers and timed lyric blocks while normalizing irregular line endings.
+- **Bidirectional Sidecar LRC Synchronization** — Updated tag write operations (`tagger.py`) to automatically mirror standardized lyrics to existing `.lrc` sidecar files on disk whenever audio tags (`USLT`/`SYLT`/`LYRICS`) are updated, keeping external sidecars in sync with embedded tags.
+
+---
+
 ## [0.1.9] — 2026-10-22 (Build 20261022)
 
 ### Security & Dependency Maintenance
