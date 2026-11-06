@@ -59,10 +59,51 @@ async def load_dynamic_patterns():
         logging.error(f"[local_cleaner] Failed to load dynamic patterns: {e}")
         _dynamic_junk_regex = re.compile(r"$^")
 
+def load_dynamic_patterns_sync():
+    """Synchronous fallback to load cleanup patterns from SQLite if not loaded asynchronously."""
+    global _dynamic_junk_patterns, _dynamic_soundtrack_patterns, _dynamic_junk_regex
+    try:
+        import sqlite3
+        from backend.app.config import settings
+        con = sqlite3.connect(settings.DATABASE_PATH)
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+        cur.execute("SELECT pattern, category, is_regex FROM cleanup_patterns")
+        rows = cur.fetchall()
+        con.close()
+
+        _dynamic_junk_patterns = []
+        _dynamic_soundtrack_patterns = []
+
+        for row in rows:
+            p = row["pattern"]
+            is_reg = bool(row["is_regex"])
+            if not is_reg:
+                p = re.escape(p)
+
+            if row["category"] == "soundtrack":
+                _dynamic_soundtrack_patterns.append(p)
+            else:
+                _dynamic_junk_patterns.append(p)
+
+        junk_only_patterns = JUNK_PATTERNS + _dynamic_junk_patterns
+        unique_junk_patterns = sorted(list(set(junk_only_patterns)), key=len, reverse=True)
+
+        if unique_junk_patterns:
+            _dynamic_junk_regex = re.compile("|".join(unique_junk_patterns), re.IGNORECASE)
+        else:
+            _dynamic_junk_regex = re.compile(r"$^")
+    except Exception as e:
+        import logging
+        logging.error(f"[local_cleaner] Failed to synchronously load patterns: {e}")
+        _dynamic_junk_regex = re.compile(r"$^")
+
 def get_junk_regex():
-    """Returns the cached combined junk regex."""
+    """Returns the cached combined junk regex, auto-loading from SQLite if uninitialized."""
     global _dynamic_junk_regex
-    return _dynamic_junk_regex if _dynamic_junk_regex is not None else _junk_regex
+    if _dynamic_junk_regex is None:
+        load_dynamic_patterns_sync()
+    return _dynamic_junk_regex
 
 # Frames that are ALMOST CERTAINLY junk if they contain a URL or Promo junk
 JUNK_PRONE_FRAMES = {
@@ -72,67 +113,138 @@ JUNK_PRONE_FRAMES = {
     "TPUB", "TOPE", "TCOM", "COMM", "USLT", "TIT3", "comment", "lyrics", "composer", "encodedby",
 }
 
-# Standard LRC ID tags recognized by players (ti, ar, al, au, length, by, offset, re, ve)
-STD_LRC_HEADERS = {"ti", "ar", "al", "au", "length", "by", "offset", "re", "ve"}
+# LRC and lyrics patterns
 _LRC_TS_PATTERN = re.compile(r'\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]')
-_LRC_HEADER_PATTERN = re.compile(r'^\s*\[([a-zA-Z0-9_-]+)\s*:\s*(.*?)\s*\]\s*$')
+_LRC_HEADER_TAG = re.compile(r'^\s*\[([a-zA-Z_][a-zA-Z0-9_\-\s]*)\s*:\s*(.*?)\s*\]\s*$')
+_LRC_X_TAG = re.compile(r'^\s*\[x-[^\]]+\]\s*$', re.IGNORECASE)
+_LRC_CREDIT_LINE = re.compile(r'^(?:lyrics?|sync|timed?|subtitles?|created|encoded|uploaded|ripped)\s*(?:by|from)?\s*:?\s*\S+', re.IGNORECASE)
+
+# Musical structure tags that belong in lyrics and should be preserved
+LYRIC_SECTION_KEYWORDS = {
+    "chorus", "verse", "bridge", "intro", "outro", "hook", "interlude",
+    "pre-chorus", "post-chorus", "refrain", "stanza", "solo", "guitar solo"
+}
+
+
+def check_lyrics_junk(lyrics_text: str) -> dict:
+    """Dynamically detect whether lyrics contain tool/metadata headers, watermarks, or promotional junk.
+    
+    Returns:
+        dict: {
+            "has_junk": bool,
+            "reasons": list[str],
+            "junk_lines": list[str]
+        }
+    """
+    if not lyrics_text or not isinstance(lyrics_text, str) or not lyrics_text.strip():
+        return {"has_junk": False, "reasons": [], "junk_lines": []}
+
+    reasons = []
+    junk_lines = []
+    
+    junk_rx = get_junk_regex()
+    lines = lyrics_text.splitlines()
+
+    for line in lines:
+        raw_line = line.strip()
+        if not raw_line:
+            continue
+
+        # 1. Non-standard x- tags
+        if _LRC_X_TAG.match(raw_line):
+            reasons.append(f"Tool/Romaji tag: {raw_line[:40]}")
+            junk_lines.append(raw_line)
+            continue
+
+        # 2. Metadata / Tool header tags ([ti:...], [ar:...], [by:...], [length:...], etc.)
+        m = _LRC_HEADER_TAG.match(raw_line)
+        if m:
+            tag = m.group(1).strip().lower()
+            if not any(k in tag for k in LYRIC_SECTION_KEYWORDS):
+                reasons.append(f"Header tag [{tag}:...]")
+                junk_lines.append(raw_line)
+                continue
+
+        # 3. Line content (after stripping timestamps) containing promo URLs, DB junk patterns, or scraper credits
+        content = _LRC_TS_PATTERN.sub('', raw_line).strip()
+        if content:
+            if _url_regex.search(content):
+                reasons.append(f"Web URL in lyrics: {content[:40]}")
+                junk_lines.append(raw_line)
+                continue
+            if junk_rx.search(content) and (junk_rx.fullmatch(content) or len(content.split()) <= 6):
+                reasons.append(f"Promotional watermark in lyrics: {content[:40]}")
+                junk_lines.append(raw_line)
+                continue
+            if _LRC_CREDIT_LINE.match(content):
+                reasons.append(f"Tool/Creator credit in lyrics: {content[:40]}")
+                junk_lines.append(raw_line)
+                continue
+
+    return {
+        "has_junk": len(junk_lines) > 0,
+        "reasons": list(set(reasons)),
+        "junk_lines": junk_lines
+    }
+
+
+def has_lyrics_junk(lyrics_text: str) -> bool:
+    """Quick boolean check if lyrics contain junk or header tags."""
+    return check_lyrics_junk(lyrics_text)["has_junk"]
 
 
 def standardize_lrc(lrc_text: str) -> str:
-    """Standardize LRC lyrics:
-    - Removes non-standard header tags on top (e.g. [x-romaji-words:...], [x-romaji:...], [hash:...], [id:...])
-      which break players like Jellyfin and Symfonium.
-    - Preserves standard LRC headers ([ti:...], [ar:...], [al:...], [au:...], [length:...], [by:...], [offset:...], [re:...], [ve:...]).
-    - Preserves voice prefixes (e.g. v1:, v2:) and word sync for clients that support multi-singer display (e.g. Symfonium).
-    - Purges any stray [x-...] tags throughout the file.
+    """Standardize and clean lyrics:
+    - Dynamically strips tool/metadata header tags ([ti:...], [ar:...], [by:...], [length:...], etc.)
+      leaving ONLY the actual sung lyrics.
+    - Preserves musical section indicators (e.g. [Chorus], [Verse 1], [Bridge]).
+    - Preserves voice prefixes (e.g. v1:, v2:) and word sync timestamps for multi-singer display.
+    - Strips non-standard [x-...] tags and promotional watermarks/URLs.
     - Standardizes spacing and layout.
     """
     if not lrc_text or not isinstance(lrc_text, str):
         return lrc_text or ""
 
+    junk_rx = get_junk_regex()
     lines = lrc_text.splitlines()
-    first_ts_idx = -1
-    for idx, line in enumerate(lines):
-        if _LRC_TS_PATTERN.search(line):
-            first_ts_idx = idx
-            break
-
     cleaned_lines = []
-    if first_ts_idx != -1:
-        # 1. Header section (lines preceding the first timed line)
-        for line in lines[:first_ts_idx]:
-            m = _LRC_HEADER_PATTERN.match(line)
-            if m:
-                tag, val = m.group(1).lower(), m.group(2).strip()
-                if tag in STD_LRC_HEADERS and val:
-                    # Clean parenthetical promotional source/cache junk from header value (e.g. [by:Mornye (source: Zarz-LRC (cached))])
-                    val = re.sub(r'\s*\([^)]*source:[^)]*\)', '', val, flags=re.IGNORECASE).strip()
-                    val = re.sub(r'\s*\([^)]*cached[^)]*\)', '', val, flags=re.IGNORECASE).strip()
-                    val = re.sub(r'[\(\)]+$', '', val).strip()
-                    if val:
-                        cleaned_lines.append(f"[{tag}:{val}]")
 
-        if cleaned_lines:
-            cleaned_lines.append("")  # Clean separation between headers and timed lyrics
+    for line in lines:
+        line_str = line.strip()
+        if not line_str:
+            # Preserve single empty lines between stanzas, avoid excessive blank lines
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
 
-        # 2. Timed lyrics section (from first timestamp onwards)
-        for line in lines[first_ts_idx:]:
-            line_str = line.strip()
-            if not line_str:
-                continue
-            # Drop proprietary non-standard tags like [x-romaji...] or base64 lines
-            if re.match(r'^\s*\[x-[^\]]+\]', line_str, re.IGNORECASE):
-                continue
-            cleaned_lines.append(line_str)
-    else:
-        # Plain text or non-timed lyrics: purge any [x-...] tags and return clean text
-        for line in lines:
-            line_str = line.strip()
-            if not line_str or re.match(r'^\s*\[x-[^\]]+\]', line_str, re.IGNORECASE):
-                continue
-            cleaned_lines.append(line_str)
+        # Drop non-standard x- tags
+        if _LRC_X_TAG.match(line_str):
+            continue
 
-    return "\n".join(cleaned_lines).strip()
+        # Drop header/metadata tags ([ti:...], [ar:...], [by:...], etc.)
+        m = _LRC_HEADER_TAG.match(line_str)
+        if m:
+            tag = m.group(1).strip().lower()
+            # Keep only musical section markers (e.g. [Chorus], [Verse: 1])
+            if not any(k in tag for k in LYRIC_SECTION_KEYWORDS):
+                continue
+
+        # For lines with content (timed or untimed), drop promotional junk/URLs/scraper credits
+        content = _LRC_TS_PATTERN.sub('', line_str).strip()
+        if content:
+            if _url_regex.search(content):
+                continue
+            # If the entire line content matches a promo watermark or scraper tag
+            if junk_rx.search(content) and (junk_rx.fullmatch(content) or len(content.split()) <= 6):
+                continue
+            if _LRC_CREDIT_LINE.match(content):
+                continue
+
+        cleaned_lines.append(line_str)
+
+    # Trim leading/trailing blank lines
+    result = "\n".join(cleaned_lines).strip()
+    return result
 
 
 def clean_value(val: str, key: str = None) -> str:

@@ -5,6 +5,7 @@ export default function LyricsPanel({ onClose }) {
   const player = usePlayerContext();
   const scrollRef = useRef(null);
   const [lyricsText, setLyricsText] = React.useState('');
+  const [lyricsJunk, setLyricsJunk] = React.useState(false);
   const [fetching, setFetching] = React.useState(false);
   
   const { currentTrack, currentTime } = player || {};
@@ -16,27 +17,44 @@ export default function LyricsPanel({ onClose }) {
             .then(res => res.json())
             .then(data => {
                 setLyricsText(data.lyrics || '');
+                setLyricsJunk(Boolean(data.has_junk));
                 setFetching(false);
             })
             .catch(err => {
                 console.error("Failed to fetch lyrics from disk", err);
                 setLyricsText('');
+                setLyricsJunk(false);
                 setFetching(false);
             });
     } else {
         setLyricsText('');
+        setLyricsJunk(false);
     }
   }, [currentTrack?.id]);
 
-  // Parse LRC formatted lyrics
+  // Parse LRC formatted lyrics, dynamically omitting tool/metadata header tags
   const parsedLyrics = useMemo(() => {
     if (!lyricsText) return [];
     
     const lines = lyricsText.split('\n');
     const result = [];
     const timestampRegex = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
+    const headerTagRegex = /^\s*\[([a-zA-Z_][a-zA-Z0-9_\-\s]*)\s*:\s*(.*?)\s*\]\s*$/;
+    const sectionKeywords = /^(chorus|verse|bridge|intro|outro|hook|interlude|pre-chorus|post-chorus|refrain|stanza|solo)/i;
 
     lines.forEach(line => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+
+      // Filter out [x-...] tags
+      if (/^\s*\[x-[^\]]+\]\s*$/i.test(trimmed)) return;
+
+      // Filter out tool/metadata header tags ([ti:...], [ar:...], [by:...], etc.)
+      const headerMatch = trimmed.match(headerTagRegex);
+      if (headerMatch && !sectionKeywords.test(headerMatch[1].trim())) {
+        return;
+      }
+
       let match;
       let hasMatch = false;
       const timestamps = [];
@@ -103,7 +121,14 @@ export default function LyricsPanel({ onClose }) {
              </div>
           </div>
           <div className="overflow-hidden">
-            <h2 className="text-sm font-bold text-ink-rich truncate leading-tight">{currentTrack.title || currentTrack.filename}</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-bold text-ink-rich truncate leading-tight">{currentTrack.title || currentTrack.filename}</h2>
+              {lyricsJunk && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[8px] font-bold uppercase tracking-wider border border-amber-500/35 leading-none shrink-0" title="File contains uncleaned header tags or watermarks">
+                  ⚠️ Needs Clean
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-amber-500 font-medium truncate">{currentTrack.artist || 'Unknown Artist'}</p>
           </div>
         </div>

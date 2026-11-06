@@ -126,6 +126,7 @@ async def _run_migrations(db: aiosqlite.Connection):
     await _safe_add_column(db, "tracks", "is_missing", "INTEGER DEFAULT 0")
     await _safe_add_column(db, "tracks", "has_cover", "INTEGER DEFAULT 0")
     await _safe_add_column(db, "tracks", "lyrics_source", "TEXT DEFAULT ''")
+    await _safe_add_column(db, "tracks", "lyrics_has_junk", "INTEGER DEFAULT 0")
 
     await _safe_add_column(db, "tag_history", "duration_seconds", "REAL DEFAULT 0")
 
@@ -137,6 +138,7 @@ async def _run_migrations(db: aiosqlite.Connection):
         CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
         CREATE INDEX IF NOT EXISTS idx_tracks_fixed ON tracks(last_fixed_at);
         CREATE INDEX IF NOT EXISTS idx_tracks_junk ON tracks(has_junk);
+        CREATE INDEX IF NOT EXISTS idx_tracks_lyrics_junk ON tracks(lyrics_has_junk);
         CREATE INDEX IF NOT EXISTS idx_tracks_lyrics ON tracks(has_lyrics);
         CREATE INDEX IF NOT EXISTS idx_tracks_cover ON tracks(has_cover);
         

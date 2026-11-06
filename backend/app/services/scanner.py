@@ -15,14 +15,18 @@ SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wma"
 JUNK_PATTERNS = []
 
 def _check_junk(text: str) -> bool:
-    """Return True if text matches any junk pattern."""
+    """Return True if text matches any junk pattern or web URL watermark."""
     if not text:
         return False
     
-    from backend.app.services.local_cleaner import get_junk_regex, _placeholder_regex
+    from backend.app.services.local_cleaner import get_junk_regex, _url_regex
     
     # 1. Check against primary junk regex (Promos, URLs from DB)
     if get_junk_regex().search(text):
+        return True
+
+    # 2. Check against generic web URL pattern (e.g. download links or promo URLs in comments)
+    if _url_regex.search(text):
         return True
     
     return False
@@ -429,6 +433,15 @@ def scan_file(filepath: str) -> dict | None:
                 for f in ("title", "artist", "album", "genre", "comment", "lyrics", "composer")
             )
 
+        # Check for tool/metadata header tags or promotional junk in lyrics
+        from backend.app.services.local_cleaner import has_lyrics_junk
+        lyrics_content = tags.get("lyrics", "")
+        lyrics_has_junk = False
+        if lyrics_content and lyrics_content.strip():
+            lyrics_has_junk = has_lyrics_junk(lyrics_content)
+            if lyrics_has_junk:
+                has_junk = True
+
         # Info (Bitrate, etc.)
         info = getattr(audio, 'info', None)
         bitrate = getattr(info, "bitrate", 0) // 1000 if info else 0
@@ -503,6 +516,7 @@ def scan_file(filepath: str) -> dict | None:
             "bitrate": bitrate,
             "has_lyrics": bool(tags.get("lyrics", "").strip()),
             "lyrics_source": lyrics_source,
+            "lyrics_has_junk": lyrics_has_junk,
             "has_cover": has_cover,
             "language": tags.get("language", ""),
             "has_junk": has_junk,

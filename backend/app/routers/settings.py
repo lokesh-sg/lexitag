@@ -433,7 +433,10 @@ async def delete_cleanup_pattern(pattern_id: int):
 
 @router.get("/cleanup-suggestions", response_model=CleanupSuggestionList)
 async def list_cleanup_suggestions():
-    """Retrieve discovered junk candidates for user review."""
+    """Retrieve discovered junk candidates for user review, filtering out redundant patterns already covered by rules."""
+    from backend.app.services.local_cleaner import get_junk_regex
+    junk_regex = get_junk_regex()
+
     db = await get_db()
     cursor = await db.execute("""
         SELECT * FROM cleanup_suggestions 
@@ -441,17 +444,37 @@ async def list_cleanup_suggestions():
         ORDER BY frequency DESC, created_at DESC
     """)
     rows = await cursor.fetchall()
-    return CleanupSuggestionList(suggestions=[
-        CleanupSuggestion(
-            id=row["id"],
-            pattern=row["pattern"],
-            frequency=row["frequency"],
-            sample_value=row["sample_value"],
-            source_field=row["source_field"],
-            status=row["status"],
-            created_at=row["created_at"]
-        ) for row in rows
-    ])
+    
+    valid_suggestions = []
+    redundant_ids = []
+
+    for row in rows:
+        pat = row["pattern"]
+        sample = row["sample_value"] or ""
+        # Check if already covered by active cleanup patterns in DB
+        if junk_regex and junk_regex.pattern != "$^" and (junk_regex.search(pat) or (sample and junk_regex.search(sample))):
+            redundant_ids.append(row["id"])
+            continue
+
+        valid_suggestions.append(
+            CleanupSuggestion(
+                id=row["id"],
+                pattern=row["pattern"],
+                frequency=row["frequency"],
+                sample_value=row["sample_value"],
+                source_field=row["source_field"],
+                status=row["status"],
+                created_at=row["created_at"]
+            )
+        )
+
+    # Automatically purge redundant suggestions from pending status in DB
+    if redundant_ids:
+        placeholders = ",".join("?" for _ in redundant_ids)
+        await db.execute(f"UPDATE cleanup_suggestions SET status = 'accepted' WHERE id IN ({placeholders})", redundant_ids)
+        await db.commit()
+
+    return CleanupSuggestionList(suggestions=valid_suggestions)
 
 @router.post("/cleanup-suggestions/{suggestion_id}/accept")
 async def accept_cleanup_suggestion(suggestion_id: int):

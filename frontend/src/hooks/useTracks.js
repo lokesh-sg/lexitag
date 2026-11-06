@@ -1,5 +1,5 @@
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { fetchTracks, scanLibrary, fetchActiveScanJobs } from '../api';
 
 export function useTracks() {
@@ -115,22 +115,45 @@ export function useTracks() {
         });
     }, []);
 
-    // Re-attach to active scans on mount
+    const lastRevisionRef = useRef(null);
+
+    // Re-attach to active scans on mount and auto-refresh when background scans or fs_watcher add/update files
     useEffect(() => {
         let cleanup = null;
-        const checkActive = async () => {
+        let isMounted = true;
+
+        const checkActiveAndChanges = async () => {
             try {
-                const { jobs } = await fetchActiveScanJobs();
-                if (jobs && jobs.length > 0) {
+                const data = await fetchActiveScanJobs();
+                if (!isMounted) return;
+
+                const jobs = data?.jobs || [];
+                // If a scan is running and we are not yet subscribed, attach progress bar
+                if (jobs.length > 0 && !scanning) {
                     cleanup = _subscribeToScanProgress(jobs[0].job_id);
                 }
+
+                // If library revision updated (new files indexed by watcher or background scan finished), reload tracks
+                if (data?.library_revision) {
+                    if (lastRevisionRef.current !== null && lastRevisionRef.current !== data.library_revision) {
+                        loadTracks();
+                    }
+                    lastRevisionRef.current = data.library_revision;
+                }
             } catch (err) {
-                console.warn('Could not fetch active scan jobs:', err);
+                // Ignore transient network errors
             }
         };
-        checkActive();
-        return () => { if (cleanup) cleanup(); };
-    }, [_subscribeToScanProgress]);
+
+        checkActiveAndChanges();
+        const pollTimer = setInterval(checkActiveAndChanges, 4000);
+
+        return () => {
+            isMounted = false;
+            clearInterval(pollTimer);
+            if (cleanup) cleanup();
+        };
+    }, [_subscribeToScanProgress, loadTracks, scanning]);
 
     useEffect(() => {
         loadTracks();

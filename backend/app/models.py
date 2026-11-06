@@ -19,6 +19,7 @@ class TrackBase(BaseModel):
     bitrate: int = 0
     has_lyrics: bool = False
     lyrics_source: str = ""
+    lyrics_has_junk: bool = False
     has_cover: bool = False
     language: str = ""
     has_junk: bool = False

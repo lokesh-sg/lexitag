@@ -191,6 +191,6 @@ Settings can be configured via `.env` or directly in the web UI under **Settings
 
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
-**Latest Release: [v0.1.9 (Build 20261103)](CHANGELOG.md#019--2026-11-03-build-20261103)** — Granular Selective Custom Fix Modal, LRC Header Standardization, Zero-Token Script Language Detection, and Sidecar LRC Sync.
+**Latest Release: [v0.1.9 (Build 20261105)](CHANGELOG.md#019--2026-11-05-build-20261105)** — Dynamic Lyrics Header Cleaning, Junk Warning Indicators, Cleanup Rules Educational Guide & Search, and Live Watch Auto-Refresh.
 
 

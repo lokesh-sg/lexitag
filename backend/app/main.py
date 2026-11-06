@@ -46,6 +46,7 @@ class PollingLogFilter(logging.Filter):
             "/api/settings/llm/quota",
             "/api/tracks/scan/progress",
             "/api/settings/fs-watcher",
+            "/api/tracks/active",
         ]
         return not any(path in msg for path in silenced_paths)
 
@@ -65,6 +66,11 @@ async def lifespan(app: FastAPI):
     logger.info("Database initialized")
     from backend.app.security import migrate_unencrypted_keys
     await migrate_unencrypted_keys()
+    
+    # Pre-compile dynamic cleanup patterns from DB into memory
+    from backend.app.services.local_cleaner import load_dynamic_patterns
+    await load_dynamic_patterns()
+    logger.info("Dynamic cleanup patterns loaded")
     
     # Initialize and start periodic auto-scan background scheduler & real-time filesystem watcher
     from backend.app.services.scheduler import auto_scan_scheduler

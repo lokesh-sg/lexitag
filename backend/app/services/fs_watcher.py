@@ -122,20 +122,26 @@ def _scan_filesystem_tree(directories: List[str]) -> Dict[str, Tuple[int, int]]:
     """
     snapshot: Dict[str, Tuple[int, int]] = {}
     stack = list(directories)
+    visited_dirs: Set[str] = set()
 
     while stack:
         current_dir = stack.pop()
         try:
+            real_dir = os.path.realpath(current_dir)
+            if real_dir in visited_dirs:
+                continue
+            visited_dirs.add(real_dir)
+
             with os.scandir(current_dir) as it:
                 for entry in it:
                     name = entry.name
                     if name.startswith("."):
                         continue
                     try:
-                        if entry.is_dir(follow_symlinks=False):
+                        if entry.is_dir(follow_symlinks=True):
                             stack.append(entry.path)
-                        elif entry.is_file(follow_symlinks=False) and _is_valid_media_filename(name):
-                            st = entry.stat(follow_symlinks=False)
+                        elif entry.is_file(follow_symlinks=True) and _is_valid_media_filename(name):
+                            st = entry.stat(follow_symlinks=True)
                             # Ignore 0-byte empty placeholder files still being created
                             if st.st_size > 0:
                                 snapshot[entry.path] = (st.st_mtime_ns, st.st_size)
@@ -354,7 +360,7 @@ class FileSystemWatcherService:
                 await db.execute(
                     """UPDATE tracks SET
                         filename=?, title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                        duration=?, bitrate=?, has_lyrics=?, lyrics_source=?, has_cover=?, language=?,
+                        duration=?, bitrate=?, has_lyrics=?, lyrics_source=?, lyrics_has_junk=?, has_cover=?, language=?,
                         has_junk=?, format=?, lyrics='', last_scanned=?, is_missing=0, raw_tags_json=?
                        WHERE path=?""",
                     (
@@ -364,6 +370,7 @@ class FileSystemWatcherService:
                         track["duration"], track.get("bitrate", 0),
                         1 if track["has_lyrics"] else 0,
                         track.get("lyrics_source", "embedded" if track["has_lyrics"] else ""),
+                        1 if track.get("lyrics_has_junk") else 0,
                         1 if track.get("has_cover") else 0,
                         track.get("language", ""),
                         1 if track["has_junk"] else 0,
@@ -377,9 +384,9 @@ class FileSystemWatcherService:
                 await db.execute(
                     """INSERT INTO tracks
                         (path, filename, title, artist, album, genre, year, composer, comment,
-                         duration, bitrate, has_lyrics, lyrics_source, has_cover, language,
+                         duration, bitrate, has_lyrics, lyrics_source, lyrics_has_junk, has_cover, language,
                          has_junk, format, lyrics, last_scanned, is_missing, raw_tags_json)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?)""",
                     (
                         track["path"], track["filename"], track["title"],
                         track["artist"], track["album"], track["genre"],
@@ -387,6 +394,7 @@ class FileSystemWatcherService:
                         track["duration"], track.get("bitrate", 0),
                         1 if track["has_lyrics"] else 0,
                         track.get("lyrics_source", "embedded" if track["has_lyrics"] else ""),
+                        1 if track.get("lyrics_has_junk") else 0,
                         1 if track.get("has_cover") else 0,
                         track.get("language", ""),
                         1 if track["has_junk"] else 0,
@@ -410,6 +418,8 @@ class FileSystemWatcherService:
                 "timestamp": ts,
             })
             logger.info(f"[FSWatcher] Auto-{event_type} media file: {track['filename']}")
+            from backend.app.routers.tracks import notify_library_changed
+            notify_library_changed()
         except Exception as e:
             logger.error(f"[FSWatcher] Failed indexing {filepath}: {e}")
 
@@ -434,15 +444,17 @@ class FileSystemWatcherService:
                     "timestamp": ts,
                 })
                 logger.info(f"[FSWatcher] Media file removed from disk, marked missing: {fname}")
+                from backend.app.routers.tracks import notify_library_changed
+                notify_library_changed()
         except Exception as e:
             logger.error(f"[FSWatcher] Failed marking deleted file {filepath}: {e}")
 
     async def _poll_once(self) -> None:
         """Perform a single delta check across enabled library directories."""
-        from backend.app.routers.tracks import _active_scan_tasks
+        from backend.app.routers.tracks import is_scan_in_progress
 
         # Pause delta checks while a full manual or scheduled scan is actively running
-        if _active_scan_tasks:
+        if is_scan_in_progress():
             return
 
         directories = await self._get_enabled_directories()

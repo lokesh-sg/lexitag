@@ -50,43 +50,51 @@ async def start_fast_refresh(job_id: str, progress_dict: dict):
     offset = 0
     processed = 0
     
-    while offset < total:
-        cursor = await db.execute(
-            f"SELECT id, path, filename FROM tracks {where_sql} LIMIT ? OFFSET ?", 
-            params + [LIMIT, offset]
-        )
-        rows = await cursor.fetchall()
-        if not rows:
-            break
-            
-        for row in rows:
-            track_id = row["id"]
-            path = row["path"]
-            
-            # Update progress status
-            processed += 1
-            if processed % 10 == 0 or processed == total:
-                progress_dict["current"] = processed
-                progress_dict["filename"] = row["filename"]
+    try:
+        while offset < total:
+            cursor = await db.execute(
+                f"SELECT id, path, filename FROM tracks {where_sql} LIMIT ? OFFSET ?", 
+                params + [LIMIT, offset]
+            )
+            rows = await cursor.fetchall()
+            if not rows:
+                break
+                
+            for row in rows:
+                track_id = row["id"]
+                path = row["path"]
+                
+                # Update progress status
+                processed += 1
+                if processed % 10 == 0 or processed == total:
+                    progress_dict["current"] = processed
+                    progress_dict["filename"] = row["filename"]
 
-            # Re-scan file (Deep Scan logic is already in scanner.scan_file)
-            try:
-                data = scan_file(path)
-                if data:
-                    print(f"[fast_refresh] Track {track_id} junk: {data['has_junk']} | {path}")
-                    await db.execute(
-                        "UPDATE tracks SET has_junk = ?, has_cover = ? WHERE id = ?",
-                        (1 if data["has_junk"] else 0, 1 if data.get("has_cover") else 0, track_id)
-                    )
-            except Exception as e:
-                print(f"[fast_refresh] Error on {path}: {e}")
+                # Re-scan file (Deep Scan logic is already in scanner.scan_file)
+                try:
+                    data = scan_file(path)
+                    if data:
+                        print(f"[fast_refresh] Track {track_id} junk: {data['has_junk']} | {path}")
+                        await db.execute(
+                            "UPDATE tracks SET has_junk = ?, lyrics_has_junk = ?, has_cover = ? WHERE id = ?",
+                            (1 if data["has_junk"] else 0, 1 if data.get("lyrics_has_junk") else 0, 1 if data.get("has_cover") else 0, track_id)
+                        )
+                except Exception as e:
+                    print(f"[fast_refresh] Error on {path}: {e}")
 
-        # Commit batch
-        await db.commit()
-        offset += LIMIT
-        await asyncio.sleep(0.02) # Yield a bit more for UI
+            # Commit batch
+            await db.commit()
+            offset += LIMIT
+            await asyncio.sleep(0.02) # Yield a bit more for UI
 
-    progress_dict["done"] = True
-    progress_dict["status"] = "completed"
-    print(f"[fast_refresh] Finished refresh of {total} tracks.")
+        progress_dict["done"] = True
+        progress_dict["status"] = "completed"
+        print(f"[fast_refresh] Finished refresh of {total} tracks.")
+    finally:
+        try:
+            from backend.app.routers.tracks import _active_scan_tasks, notify_library_changed
+            _active_scan_tasks.pop(job_id, None)
+            notify_library_changed()
+        except Exception:
+            pass
 

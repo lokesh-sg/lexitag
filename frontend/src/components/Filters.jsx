@@ -4,6 +4,7 @@ const FILTERS = [
   { key: '', label: 'All Tracks' },
   { key: 'recently_added', label: 'Recently Added', isRecent: true },
   { key: 'has_junk', label: 'Has Junk' },
+  { key: 'lyrics_junk', label: 'Lyrics Junk' },
   { key: 'missing_lyrics', label: 'Missing Lyrics' },
   { key: 'sidecar_lyrics', label: 'Sidecar (.lrc) Only' },
   { key: 'missing_language', label: 'Missing Language' },

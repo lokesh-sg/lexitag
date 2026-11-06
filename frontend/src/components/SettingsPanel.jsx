@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTracksContext, useFixerContext } from '../contexts/AppContext';
 import ConfirmModal from './ConfirmModal';
 import { 
@@ -120,6 +120,26 @@ export default function SettingsPanel({ visible = true }) {
   const [cleanupSuggestions, setCleanupSuggestions] = useState([]);
   const [newPattern, setNewPattern] = useState({ pattern: '', category: 'junk', is_regex: false });
   const [modal, setModal] = useState(null);
+
+  // Cleanup Rules Search & Filter State
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleCategoryFilter, setRuleCategoryFilter] = useState('all');
+  const [showRuleGuide, setShowRuleGuide] = useState(false);
+
+  const filteredPatterns = useMemo(() => {
+    return cleanupPatterns.filter((p) => {
+      if (ruleCategoryFilter === 'junk' && p.category !== 'junk') return false;
+      if (ruleCategoryFilter === 'soundtrack' && p.category !== 'soundtrack') return false;
+      if (ruleCategoryFilter === 'regex' && !p.is_regex) return false;
+      if (!ruleSearch.trim()) return true;
+      const q = ruleSearch.trim().toLowerCase();
+      return (
+        p.pattern.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        (p.is_regex && 'regex'.includes(q))
+      );
+    });
+  }, [cleanupPatterns, ruleSearch, ruleCategoryFilter]);
 
   // Auto-Scan Scheduler State
   const [autoScan, setAutoScan] = useState({
@@ -1440,18 +1460,107 @@ export default function SettingsPanel({ visible = true }) {
           {activeTab === 'cleanup' && (
             <div className="space-y-6 animate-scale-in">
               <div>
-                <h3 className="text-sm font-bold text-ink-rich uppercase tracking-wider mb-1">Add Metadata Cleanup Rule</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <h3 className="text-sm font-bold text-ink-rich uppercase tracking-wider">Metadata Cleanup Rules</h3>
+                  <button
+                    onClick={() => setShowRuleGuide(!showRuleGuide)}
+                    className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-amber-400 bg-amber-400/10 border border-amber-400/20 hover:bg-amber-400/20 transition-all"
+                  >
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="12" y1="16" x2="12" y2="12" />
+                      <line x1="12" y1="8" x2="12.01" y2="8" />
+                    </svg>
+                    <span>{showRuleGuide ? 'Hide Rule & Regex Guide' : 'Rule Types & Regex Guide'}</span>
+                  </button>
+                </div>
                 <p className="text-xs text-ink-muted mb-4">
-                  Rules are stripped locally before AI enrichment and again in a post-AI pass to prevent watermark re-injection.
+                  Rules strip unwanted text locally before AI processing and run again post-AI to prevent watermark re-injection.
                 </p>
+
+                {/* Educational Guide Card */}
+                {showRuleGuide && (
+                  <div className="p-4 sm:p-5 rounded-xl bg-surface-1 border border-amber-400/30 space-y-4 mb-4 text-xs animate-scale-in shadow-lg">
+                    <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="12" y1="16" x2="12" y2="12" />
+                        <line x1="12" y1="8" x2="12.01" y2="8" />
+                      </svg>
+                      Understanding Cleanup Rule Types & Regular Expressions
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {/* Promotional Junk */}
+                      <div className="p-3.5 rounded-lg bg-surface-2 border border-surface-4 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-fn-danger shrink-0" />
+                          <span className="font-bold text-ink-rich uppercase tracking-wide">Promotional Junk (Flags as Dirty)</span>
+                        </div>
+                        <p className="text-ink-muted leading-relaxed">
+                          Used for website watermarks, rip-group credits, downloader URLs, and promotional spam (e.g., <code className="text-amber-400 font-mono">MassTamilan.com</code>, <code className="text-amber-400 font-mono">tidal.com</code>, <code className="text-amber-400 font-mono">Isaimini</code>).
+                        </p>
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 text-[11px] text-ink-faint">
+                          <strong className="text-fn-danger">Behavior:</strong> When found in any tag or raw frame, LexiTag flags the track with the red <span className="text-fn-danger font-semibold">Junk</span> warning badge in the library, and purges the text during Local Clean and AI Fix.
+                        </div>
+                      </div>
+
+                      {/* Soundtrack Marker */}
+                      <div className="p-3.5 rounded-lg bg-surface-2 border border-surface-4 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
+                          <span className="font-bold text-ink-rich uppercase tracking-wide">Soundtrack Marker (Normalize Only)</span>
+                        </div>
+                        <p className="text-ink-muted leading-relaxed">
+                          Used for release packaging suffixes in album or title tags (e.g., <code className="text-amber-400 font-mono">(Original Motion Picture Soundtrack)</code>, <code className="text-amber-400 font-mono">[OST]</code>, <code className="text-amber-400 font-mono">(BGM)</code>).
+                        </p>
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 text-[11px] text-ink-faint">
+                          <strong className="text-amber-400">Behavior:</strong> <span className="font-semibold text-ink-rich">Does NOT flag the song as junk</span>. Instead, it gently strips redundant film packaging suffixes from album and title tags so Last.fm scrobbling, media servers, and search grouping work cleanly.
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Regex vs Plain Text Deep Dive */}
+                    <div className="p-3.5 rounded-lg bg-surface-2 border border-surface-4 space-y-2">
+                      <div className="font-bold text-ink-rich uppercase tracking-wide flex items-center gap-2">
+                        <span>Plain Text vs. Regular Expressions (Regex)</span>
+                      </div>
+                      <p className="text-ink-muted leading-relaxed">
+                        <strong>Plain Text (Regex OFF):</strong> Matches the exact sequence of letters. Punctuation like <code className="text-amber-400 font-mono">.</code> or <code className="text-amber-400 font-mono">( )</code> is treated literally. Use this for standard domain names and exact phrases (e.g. <code className="text-amber-400 font-mono">tidal.com</code>, <code className="text-amber-400 font-mono">Downloaded from</code>).
+                      </p>
+                      <p className="text-ink-muted leading-relaxed">
+                        <strong>Regular Expression (Regex ON):</strong> Uses pattern syntax to catch multiple variations with a single rule:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 font-mono">
+                          <strong className="text-amber-400">\s*</strong> (optional space)
+                          <div className="text-ink-faint mt-0.5"><code className="text-ink-muted">24(-|\s*)bit</code> matches <code className="text-ink-muted">24-bit</code>, <code className="text-ink-muted">24 bit</code>, <code className="text-ink-muted">24bit</code></div>
+                        </div>
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 font-mono">
+                          <strong className="text-amber-400">\(? ... \)?</strong> (optional brackets)
+                          <div className="text-ink-faint mt-0.5"><code className="text-ink-muted">\(?OST\)?</code> matches both <code className="text-ink-muted">OST</code> and <code className="text-ink-muted">(OST)</code></div>
+                        </div>
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 font-mono">
+                          <strong className="text-amber-400">|</strong> (OR condition)
+                          <div className="text-ink-faint mt-0.5"><code className="text-ink-muted">(Mp3|FLAC)\s+Download</code> matches either format</div>
+                        </div>
+                        <div className="p-2 rounded bg-surface-0 border border-surface-4 font-mono">
+                          <strong className="text-amber-400">\.</strong> (literal period)
+                          <div className="text-ink-faint mt-0.5">In regex, <code className="text-ink-muted">.</code> matches any character; use <code className="text-ink-muted">\.</code> for domains</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 
+                {/* Add Rule Form */}
                 <div className="p-4 rounded-xl bg-surface-2 border border-surface-4 space-y-4">
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <input 
                       type="text"
                       value={newPattern.pattern}
                       onChange={(e) => setNewPattern({...newPattern, pattern: e.target.value})}
-                      placeholder="e.g. www.site.com or (Original Soundtrack)"
+                      placeholder="e.g. tidal.com or (Original Motion Picture Soundtrack)"
                       className="flex-1 px-3 py-2.5 rounded-lg bg-surface-0 border border-surface-4 text-xs text-ink-rich focus:border-amber-400/50 outline-none font-mono"
                     />
                     <select
@@ -1459,8 +1568,8 @@ export default function SettingsPanel({ visible = true }) {
                       onChange={(e) => setNewPattern({...newPattern, category: e.target.value})}
                       className="px-3 py-2.5 rounded-lg bg-surface-0 border border-surface-4 text-xs font-bold uppercase text-ink-muted"
                     >
-                      <option value="junk">Promotional Junk</option>
-                      <option value="soundtrack">Soundtrack Marker</option>
+                      <option value="junk">Promotional Junk (Flags as Dirty)</option>
+                      <option value="soundtrack">Soundtrack Marker (Normalize Only)</option>
                     </select>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1484,13 +1593,14 @@ export default function SettingsPanel({ visible = true }) {
                 </div>
               </div>
 
+              {/* Suggestions */}
               {cleanupSuggestions.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <label className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-2">
                       Junk Discovery Candidates ({cleanupSuggestions.length})
                     </label>
-                    <span className="text-xs text-ink-faint italic">Found during recent library scan</span>
+                    <span className="text-xs text-ink-faint italic">Discovered during library scans (filtered for duplicates)</span>
                   </div>
                   
                   <div className="grid grid-cols-1 gap-3">
@@ -1529,31 +1639,106 @@ export default function SettingsPanel({ visible = true }) {
                 </div>
               )}
 
+              {/* Active Rules Section with Search & Category Filters */}
               <div className="space-y-3">
-                <label className="block text-xs font-bold text-ink-muted uppercase tracking-wider">Active Cleanup Rules ({cleanupPatterns.length})</label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
-                  {cleanupPatterns.map((p) => (
-                    <div key={p.id} className="group flex items-center justify-between p-3 rounded-xl bg-surface-0 border border-surface-4 hover:border-surface-6 transition-all">
-                      <div className="flex items-center gap-3 overflow-hidden">
-                        <div className={`shrink-0 w-2.5 h-2.5 rounded-full ${p.category === 'soundtrack' ? 'bg-amber-400' : 'bg-fn-danger/70'}`} title={p.category} />
-                        <div className="flex flex-col overflow-hidden">
-                          <span className="text-xs font-mono text-ink-rich truncate">{p.pattern}</span>
-                          <span className="text-[9px] uppercase tracking-wider text-ink-faint">{p.category} {p.is_regex ? '• REGEX' : ''}</span>
-                        </div>
-                      </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-bold text-ink-muted uppercase tracking-wider">
+                      Active Cleanup Rules
+                    </label>
+                    <span className="px-2 py-0.5 rounded-full bg-surface-3 text-ink-rich font-mono text-[11px] font-bold">
+                      {filteredPatterns.length} of {cleanupPatterns.length}
+                    </span>
+                  </div>
+
+                  {/* Filter Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'all', label: 'All' },
+                      { id: 'junk', label: 'Junk' },
+                      { id: 'soundtrack', label: 'Soundtrack' },
+                      { id: 'regex', label: 'Regex' }
+                    ].map((btn) => (
                       <button
-                        onClick={() => handleDeleteCleanupPattern(p.id)}
-                        className="p-1.5 text-ink-faint hover:text-fn-danger hover:bg-fn-danger/10 rounded-md transition-all"
-                        title="Remove Rule"
+                        key={btn.id}
+                        onClick={() => setRuleCategoryFilter(btn.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold uppercase transition-all ${
+                          ruleCategoryFilter === btn.id
+                            ? 'bg-amber-400 text-surface-0 shadow-sm'
+                            : 'bg-surface-2 text-ink-muted hover:text-ink-rich hover:bg-surface-3'
+                        }`}
                       >
-                        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                          <polyline points="3 6 5 6 21 6"></polyline>
-                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                        </svg>
+                        {btn.label}
                       </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
+
+                {/* Search Input Bar */}
+                <div className="relative flex items-center">
+                  <span className="absolute left-3 text-ink-faint pointer-events-none">
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                  </span>
+                  <input
+                    type="text"
+                    value={ruleSearch}
+                    onChange={(e) => setRuleSearch(e.target.value)}
+                    placeholder="Search cleanup rules by text, category, or regex syntax (e.g. tidal, flac, OST)..."
+                    className="w-full pl-9 pr-8 py-2 rounded-xl bg-surface-2 border border-surface-4 text-xs text-ink-rich focus:border-amber-400/50 outline-none font-mono"
+                  />
+                  {ruleSearch && (
+                    <button
+                      onClick={() => setRuleSearch('')}
+                      className="absolute right-2.5 p-1 text-ink-faint hover:text-ink-rich rounded-md transition-colors"
+                      title="Clear search"
+                    >
+                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+
+                {/* Rules List */}
+                {filteredPatterns.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[460px] overflow-y-auto pr-1">
+                    {filteredPatterns.map((p) => (
+                      <div key={p.id} className="group flex items-center justify-between p-3 rounded-xl bg-surface-0 border border-surface-4 hover:border-surface-6 transition-all">
+                        <div className="flex items-center gap-3 overflow-hidden">
+                          <div className={`shrink-0 w-2.5 h-2.5 rounded-full ${p.category === 'soundtrack' ? 'bg-amber-400' : 'bg-fn-danger/70'}`} title={p.category} />
+                          <div className="flex flex-col overflow-hidden">
+                            <span className="text-xs font-mono text-ink-rich truncate">{p.pattern}</span>
+                            <span className="text-[9px] uppercase tracking-wider text-ink-faint">{p.category} {p.is_regex ? '• REGEX' : ''}</span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleDeleteCleanupPattern(p.id)}
+                          className="p-1.5 text-ink-faint hover:text-fn-danger hover:bg-fn-danger/10 rounded-md transition-all"
+                          title="Remove Rule"
+                        >
+                          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                            <polyline points="3 6 5 6 21 6"></polyline>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-8 rounded-xl bg-surface-2 border border-surface-4 text-center space-y-2">
+                    <p className="text-xs text-ink-muted">No cleanup rules match "{ruleSearch}".</p>
+                    <button
+                      onClick={() => { setRuleSearch(''); setRuleCategoryFilter('all'); }}
+                      className="text-xs font-bold text-amber-400 hover:underline"
+                    >
+                      Clear search filter
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

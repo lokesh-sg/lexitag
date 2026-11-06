@@ -6,6 +6,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.9] — 2026-11-05 (Build 20261105)
+
+### Security & Dependency Maintenance
+- **Frontend Dependency Vulnerability Remediation (`npm audit`)** — Upgraded `follow-redirects` to `>= 1.16.2` (resolving high-severity GHSA-mrwp-f3q8-3g9p credentials leakage across cross-realm redirects). Verified 0 vulnerabilities across all frontend production and dev dependencies.
+- **Cybersecurity Review** — Audited backend and frontend code paths for SQL injection, ReDoS patterns, unauthorized credential/token leakage, and debug artifacts; all endpoints verified clean and secured.
+
+### Added
+- **Dynamic Lyrics Header & Watermark Cleaner (`standardize_lrc`)** — Centralized lyrics sanitization engine dynamically identifies and strips downloader/scraper header tags (e.g. `[ti:...]`, `[ar:...]`, `[by:Mornye]`, `[tool:...]`, `[length:...]`, `[id:...]`, `[hash:...]`, `[x-...]`), keeping only actual lyric lines:
+  - Dynamically removes tool tags without hardcoding specific tag names or scrapers.
+  - Safely preserves musical structure indicators (`[Chorus]`, `[Verse 1]`, `[Bridge]`, `[Intro]`, `[Outro]`), vocal singer prefixes (`v1:`, `v2:`), and timed playback timestamps (`[mm:ss.xx]`).
+  - Automatically purges embedded promotional URLs and scraper credit watermarks matching dynamic database cleanup rules.
+- **Lyrics Junk Detection & Visual Alerts** — Added deep lyrics auditing across library scanning and management:
+  - Added indexed `lyrics_has_junk` database column in `tracks`. Files with uncleaned header tags or watermarks are automatically flagged as dirty (`has_junk = 1` and `lyrics_has_junk = 1`) on scan, auto-scan, and live file watcher updates.
+  - Added an eye-catching `⚠️ Lyrics Junk` status badge in library table and mobile card views.
+  - Added a dedicated **`Lyrics Junk`** filter tab to quickly find all tracks with uncleaned lyrics tags.
+  - Added an animated `⚠️ Header Junk` warning chip and an instant **`🧹 Clean Lyrics`** one-click button in `TrackMetadataModal.jsx` to dynamically clean lyrics in place.
+  - Updated `LyricsPanel.jsx` to omit non-lyric header tags from timed playback displays and present a `⚠️ Needs Clean` status chip when uncleaned tags exist on disk.
+- **Cleanup Rules Search & Interactive Guide** — Enhanced the Cleanup Rules Settings tab (`SettingsPanel.jsx`):
+  - Added real-time keyword/regex search and category filter pills (`All`, `Junk`, `Soundtrack`, `Regex`) with matching item counters.
+  - Added a collapsible educational guide explaining the distinction between **Promotional Junk** (`junk`) and **Soundtrack Markers** (`soundtrack`), along with a detailed **Regex Syntax & Usage Guide** with practical examples.
+- **Cleanup Suggestion Deduplication** — Updated `discovery_engine.py` with root domain extraction (`_extract_domain`) to avoid proposing redundant subpaths (such as individual album URLs) when a domain or generic URL rule is already active, and added auto-purging of redundant pending suggestions upon loading the suggestions list.
+
+### Fixed
+- **Automated Junk Marking on Auto-Scan & Live Watch** — Resolved an issue where `has_junk` was not properly flagged during background scheduled scans and live filesystem watcher updates by auto-loading and caching dynamic database cleanup patterns on server startup (`lifespan`).
+- **Live Library Auto-Refresh** — Integrated library revision polling in `useTracks.js` to automatically reload the active track list when new audio files are indexed by the background filesystem watcher without requiring a manual page refresh.
+
+---
+
 ## [0.1.9] — 2026-11-03 (Build 20261103)
 
 ### Added

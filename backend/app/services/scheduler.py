@@ -66,8 +66,8 @@ class AutoScanScheduler:
         # Check active scans in tracks router
         is_scanning = False
         try:
-            from backend.app.routers.tracks import _active_scan_tasks
-            is_scanning = bool(_active_scan_tasks)
+            from backend.app.routers.tracks import is_scan_in_progress
+            is_scanning = is_scan_in_progress()
         except Exception:
             pass
 
@@ -124,8 +124,8 @@ class AutoScanScheduler:
 
                     if elapsed >= interval_secs:
                         # Check if a scan is already in progress
-                        from backend.app.routers.tracks import _active_scan_tasks, scan_library
-                        if not _active_scan_tasks:
+                        from backend.app.routers.tracks import is_scan_in_progress, scan_library
+                        if not is_scan_in_progress():
                             logger.info("AutoScanScheduler: Triggering scheduled automated library scan...")
                             self._last_scan_ts = now
                             await set_setting("last_auto_scan_ts", str(now))

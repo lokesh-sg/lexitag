@@ -275,6 +275,14 @@ export default function TrackTable({
           Junk
         </span>
       ) : null}
+      {track.lyrics_has_junk ? (
+        <span 
+          className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold uppercase tracking-wider border border-amber-500/35 leading-none shrink-0 flex items-center gap-0.5"
+          title="Lyrics contain header tags ([ti:...], [by:...]) or promotional watermarks needing cleanup"
+        >
+          ⚠️ Lyrics Junk
+        </span>
+      ) : null}
       {track.lyrics_source === 'sidecar' ? (
         <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold uppercase tracking-wider border border-cyan-500/35 leading-none shrink-0" title="Sidecar .lrc file in folder">
           📄 Sidecar

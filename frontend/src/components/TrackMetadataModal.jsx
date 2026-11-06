@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   fetchRawTags, updateTracks, fetchHistory, fetchTrack,
   searchAiCover, applyTrackCover, deleteTrackCover, getTrackCoverUrl, batchAiCover, batchRemoveCover,
@@ -62,6 +62,51 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
   const [coverLoaded, setCoverLoaded] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
   const fileInputRef = useRef(null);
+
+  const lyricsHasJunk = useMemo(() => {
+    if (!formData.lyrics || typeof formData.lyrics !== 'string') return false;
+    const lines = formData.lyrics.split('\n');
+    const sectionKeywords = /^(chorus|verse|bridge|intro|outro|hook|interlude|pre-chorus|post-chorus|refrain|stanza|solo)/i;
+    const headerPattern = /^\s*\[([a-zA-Z_][a-zA-Z0-9_\-\s]*)\s*:\s*(.*?)\s*\]\s*$/;
+    const urlPattern = /https?:\/\/\S+|www\.\S+/i;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^\s*\[x-[^\]]+\]\s*$/i.test(trimmed)) return true;
+      const m = trimmed.match(headerPattern);
+      if (m && !sectionKeywords.test(m[1].trim())) return true;
+      const content = trimmed.replace(/^\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*/, '').trim();
+      if (urlPattern.test(content)) return true;
+      if (/^(?:lyrics?|sync|timed?|subtitles?|ripped|encoded|uploaded)\s*(?:by|from)?\s*:?\s*\S+/i.test(content)) return true;
+    }
+    return false;
+  }, [formData.lyrics]);
+
+  const handleCleanLyrics = () => {
+    if (!formData.lyrics || typeof formData.lyrics !== 'string') return;
+    const lines = formData.lyrics.split('\n');
+    const sectionKeywords = /^(chorus|verse|bridge|intro|outro|hook|interlude|pre-chorus|post-chorus|refrain|stanza|solo)/i;
+    const headerPattern = /^\s*\[([a-zA-Z_][a-zA-Z0-9_\-\s]*)\s*:\s*(.*?)\s*\]\s*$/;
+    const urlPattern = /https?:\/\/\S+|www\.\S+/i;
+
+    const cleaned = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (cleaned.length && cleaned[cleaned.length - 1] !== '') cleaned.push('');
+        continue;
+      }
+      if (/^\s*\[x-[^\]]+\]\s*$/i.test(trimmed)) continue;
+      const m = trimmed.match(headerPattern);
+      if (m && !sectionKeywords.test(m[1].trim())) continue;
+      const content = trimmed.replace(/^\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*/, '').trim();
+      if (urlPattern.test(content)) continue;
+      if (/^(?:lyrics?|sync|timed?|subtitles?|ripped|encoded|uploaded)\s*(?:by|from)?\s*:?\s*\S+/i.test(content)) continue;
+
+      cleaned.push(trimmed);
+    }
+    setFormData(prev => ({ ...prev, lyrics: cleaned.join('\n').trim() }));
+  };
 
   const isBulk = tracks.length > 1;
   const repTrack = tracks.find(t => t.has_cover) || tracks[0];
@@ -729,7 +774,22 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
                             None
                           </span>
                         )}
+                        {lyricsHasJunk && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold uppercase tracking-wider border border-amber-500/35 leading-none flex items-center gap-1 animate-pulse" title="Tool tags ([ti:...], [by:...]) or promotional lines detected">
+                            ⚠️ Header Junk
+                          </span>
+                        )}
                       </div>
+                      {lyricsHasJunk && (
+                        <button
+                          type="button"
+                          onClick={handleCleanLyrics}
+                          className="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-black text-[10px] font-bold uppercase tracking-wider transition-colors flex items-center gap-1 shadow-sm"
+                          title="Dynamically clean header tags ([ti:...], [by:...], etc.) and keep only lyrics"
+                        >
+                          🧹 Clean Lyrics
+                        </button>
+                      )}
                     </div>
                     <textarea
                       name="lyrics"

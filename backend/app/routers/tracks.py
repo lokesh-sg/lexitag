@@ -83,6 +83,21 @@ def invalidate_cover_cache(track_id: Optional[int] = None):
 _scan_progress: dict[str, dict] = {}
 # Active scan tasks for cleanup on reload/abort
 _active_scan_tasks: dict[str, asyncio.Task] = {}
+_library_revision: int = int(time.time() * 1000)
+
+def notify_library_changed():
+    """Increment library revision timestamp so polling clients auto-refresh."""
+    global _library_revision
+    _library_revision = int(time.time() * 1000)
+
+def is_scan_in_progress() -> bool:
+    """Check if a library scan or status refresh is actively running.
+    Automatically prunes any tasks that have completed, failed, or been cancelled.
+    """
+    to_remove = [jid for jid, task in list(_active_scan_tasks.items()) if task.done()]
+    for jid in to_remove:
+        _active_scan_tasks.pop(jid, None)
+    return len(_active_scan_tasks) > 0
 
 @router.post("/scan", response_model=dict)
 async def scan_library():
@@ -141,7 +156,7 @@ async def scan_library():
                     await db.execute(
                         """UPDATE tracks SET
                             filename=?, title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                            duration=?, bitrate=?, has_lyrics=?, lyrics_source=?, has_cover=?, language=?, has_junk=?, format=?, lyrics=?, last_scanned=?, is_missing=0, raw_tags_json=?
+                            duration=?, bitrate=?, has_lyrics=?, lyrics_source=?, lyrics_has_junk=?, has_cover=?, language=?, has_junk=?, format=?, lyrics=?, last_scanned=?, is_missing=0, raw_tags_json=?
                            WHERE path=?""",
                         (
                             track["filename"], track["title"], track["artist"],
@@ -149,6 +164,7 @@ async def scan_library():
                             track.get("comment", ""),
                             track["duration"], track.get("bitrate", 0), 1 if track["has_lyrics"] else 0,
                             track.get("lyrics_source", "embedded" if track["has_lyrics"] else ""),
+                            1 if track.get("lyrics_has_junk") else 0,
                             1 if track.get("has_cover") else 0,
                             track.get("language", ""),
                             1 if track["has_junk"] else 0, track["format"],
@@ -159,14 +175,15 @@ async def scan_library():
                     await db.execute(
                         """INSERT INTO tracks
                             (path, filename, title, artist, album, genre, year, composer, comment,
-                             duration, bitrate, has_lyrics, lyrics_source, has_cover, language, has_junk, format, lyrics, last_scanned, is_missing, raw_tags_json)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                             duration, bitrate, has_lyrics, lyrics_source, lyrics_has_junk, has_cover, language, has_junk, format, lyrics, last_scanned, is_missing, raw_tags_json)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                         (
                             track["path"], track["filename"], track["title"],
                             track["artist"], track["album"], track["genre"],
                             track["year"], track["composer"], track.get("comment", ""),
                             track["duration"], track.get("bitrate", 0), 1 if track["has_lyrics"] else 0,
                             track.get("lyrics_source", "embedded" if track["has_lyrics"] else ""),
+                            1 if track.get("lyrics_has_junk") else 0,
                             1 if track.get("has_cover") else 0,
                             track.get("language", ""),
                             1 if track["has_junk"] else 0, track["format"], "", track["last_scanned"],
@@ -234,15 +251,20 @@ async def scan_library():
             _scan_progress[job_id]["error"] = str(e)
         finally:
             _active_scan_tasks.pop(job_id, None)
+            notify_library_changed()
 
     task = asyncio.create_task(run_scan_job())
     _active_scan_tasks[job_id] = task
+    task.add_done_callback(lambda _: _active_scan_tasks.pop(job_id, None))
     return {"job_id": job_id}
 
 
 @router.get("/active")
 async def get_active_scan_jobs():
     """Retrieve currently running scan jobs (useful for recovery after refresh)."""
+    # Clean up finished/zombie tasks
+    is_scan_in_progress()
+
     jobs = []
     for job_id, state in _scan_progress.items():
         if not state.get("done") and not state.get("error"):
@@ -251,7 +273,11 @@ async def get_active_scan_jobs():
                 "type": state.get("type", "scan"),
                 "status": state.get("status")
             })
-    return {"jobs": jobs}
+    return {
+        "jobs": jobs,
+        "library_revision": _library_revision,
+        "is_scanning": is_scan_in_progress(),
+    }
 
 
 @router.post("/refresh-status", response_model=dict)
@@ -263,6 +289,7 @@ async def refresh_junk_status():
     
     task = asyncio.create_task(start_fast_refresh(job_id, _scan_progress[job_id]))
     _active_scan_tasks[job_id] = task
+    task.add_done_callback(lambda _: _active_scan_tasks.pop(job_id, None))
     return {"job_id": job_id}
 
 
@@ -493,6 +520,8 @@ async def list_tracks(
         where_clauses.append("has_lyrics = 0 AND (lyrics_source != 'sidecar' OR lyrics_source IS NULL OR lyrics_source = '')")
     elif filter == "sidecar_lyrics":
         where_clauses.append("lyrics_source = 'sidecar'")
+    elif filter == "lyrics_junk":
+        where_clauses.append("lyrics_has_junk = 1")
     elif filter == "has_junk":
         where_clauses.append("has_junk = 1")
     elif filter == "missing_language":
@@ -750,7 +779,7 @@ async def update_tracks(update: TrackUpdateModel):
                 await db.execute(
                     """UPDATE tracks SET
                         title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                        has_lyrics=?, lyrics=?, language=?, has_junk=?, bitrate=?, last_scanned=?,
+                        has_lyrics=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, bitrate=?, last_scanned=?,
                         path=?, filename=?, raw_tags_json=?,
                         local_fix_count = local_fix_count + 1,
                         last_fix_type='manual',
@@ -766,6 +795,7 @@ async def update_tracks(update: TrackUpdateModel):
                         final_comment,
                         has_lyr,
                         "", # Lyrics are not stored in database
+                        1 if new_data.get("lyrics_has_junk", False) else 0,
                         final_lang,
                         1 if new_data.get("has_junk", False) else 0,
                         new_data.get("bitrate", row["bitrate"]),
@@ -803,6 +833,7 @@ async def update_tracks(update: TrackUpdateModel):
             errors.append(f"Failed to write to {path}")
 
     await db.commit()
+    notify_library_changed()
     
     if not updated and errors:
         raise HTTPException(status_code=500, detail=f"Update failed: {'; '.join(errors)}")
@@ -934,7 +965,7 @@ async def local_fix_tracks(update: LocalFixRequest):
                     await db.execute(
                         """UPDATE tracks SET
                             title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                            has_lyrics=?, lyrics=?, language=?, has_junk=?, last_scanned=?,
+                            has_lyrics=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, last_scanned=?,
                             local_fix_count = local_fix_count + 1, last_fix_type = 'local',
                             last_fixed_at=?, raw_tags_json=?
                            WHERE id=?""",
@@ -944,6 +975,7 @@ async def local_fix_tracks(update: LocalFixRequest):
                             new_data["comment"],
                             1 if new_data["has_lyrics"] else 0,
                             "", # Stop saving lyrics to DB
+                            1 if new_data.get("lyrics_has_junk") else 0,
                             new_data["language"],
                             1 if new_data["has_junk"] else 0,
                             new_data["last_scanned"],
@@ -962,6 +994,7 @@ async def local_fix_tracks(update: LocalFixRequest):
             errors.append(f"{Path(path).name}: Tag write failed")
 
     await db.commit()
+    notify_library_changed()
     
     if not updated and errors:
         raise HTTPException(status_code=500, detail=f"Local fix failed: {'; '.join(errors)}")
@@ -1072,7 +1105,16 @@ async def get_track_lyrics(track_id: int):
             except Exception:
                 pass
 
-    return {"lyrics": lyrics, "source": lyrics_source}
+    from backend.app.services.local_cleaner import check_lyrics_junk
+    junk_info = check_lyrics_junk(lyrics)
+
+    return {
+        "lyrics": lyrics,
+        "source": lyrics_source,
+        "has_junk": junk_info["has_junk"],
+        "junk_reasons": junk_info["reasons"],
+        "junk_lines": junk_info["junk_lines"]
+    }
 
 
 @router.get("/{track_id}/cover")
@@ -1530,9 +1572,13 @@ async def sync_folder_cover_art(request: Request):
                 "error": str(e),
                 "done": True,
             }
+        finally:
+            _active_scan_tasks.pop(job_id, None)
+            notify_library_changed()
 
     task = asyncio.create_task(_run_cover_sync())
     _active_scan_tasks[job_id] = task
+    task.add_done_callback(lambda _: _active_scan_tasks.pop(job_id, None))
 
     return {
         "success": True,
