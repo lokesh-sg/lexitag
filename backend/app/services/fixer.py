@@ -183,8 +183,9 @@ async def fix_track(
                 
                 all_text_tags[k] = val_str
         
-        from backend.app.services.local_cleaner import pre_clean_tags
-        raw_before = dict(all_text_tags)
+        from backend.app.services.local_cleaner import pre_clean_tags, clean_value, is_protected_standard_key
+        from backend.app.services.scanner import fetch_raw_tags
+        raw_before = fetch_raw_tags(track_path).get("tags", {}) or dict(all_text_tags)
         pre_cleaned_tags = pre_clean_tags(all_text_tags)
         pre_cleaned_original = pre_clean_tags(original_tags)
         
@@ -257,7 +258,9 @@ async def fix_track(
             await notify("sanitize", "done")
         elif metadata_mode == "local":
             await notify("sanitize", "done", "Local standardization only")
-            cleaned_tags = pre_cleaned_tags
+            cleaned_tags = {k: v for k, v in pre_cleaned_original.items() if k not in ("lyrics", "language")}
+            if not purge_junk:
+                cleaned_tags["comment"] = original_tags.get("comment", "")
             suggested_filename = None
             if clean_filenames:
                 from backend.app.services.tagger import _flatten_tag
@@ -272,7 +275,9 @@ async def fix_track(
             language = row["language"] or ""
         else:
             await notify("sanitize", "done", "Skipped metadata correction")
-            cleaned_tags = dict(all_text_tags)
+            cleaned_tags = {k: v for k, v in original_tags.items() if k not in ("lyrics", "language")}
+            if purge_junk:
+                cleaned_tags["comment"] = clean_value(cleaned_tags.get("comment", ""), "comment")
             suggested_filename = None
             if clean_filenames:
                 from backend.app.services.tagger import _flatten_tag
@@ -287,6 +292,7 @@ async def fix_track(
             language = row["language"] or ""
 
         # ── Step 4: LYRICS ──
+        lyrics_to_write = None
         if lyrics_mode == "fetch":
             await notify("lyrics", "running", "Fetching lyrics...")
 
@@ -324,9 +330,13 @@ async def fix_track(
                         language=language,
                     )
                 await notify("lyrics", "done")
-            if lyrics:
+            if lyrics and lyrics.strip():
                 from backend.app.services.local_cleaner import standardize_lrc
                 lyrics = standardize_lrc(lyrics)
+                lyrics_to_write = lyrics
+            else:
+                lyrics = original_tags.get("lyrics", "")
+                lyrics_to_write = None
         elif lyrics_mode == "local":
             from backend.app.services.scanner import find_sidecar_lrc
             sidecar = find_sidecar_lrc(track_path)
@@ -336,12 +346,17 @@ async def fix_track(
             else:
                 lyrics = original_tags.get("lyrics", "")
                 await notify("lyrics", "done", "Standardized existing lyrics locally (No AI)")
-            if lyrics:
+            if lyrics and lyrics.strip():
                 from backend.app.services.local_cleaner import standardize_lrc
                 lyrics = standardize_lrc(lyrics)
+                lyrics_to_write = lyrics
+            else:
+                lyrics = ""
+                lyrics_to_write = None
         else:
             await notify("lyrics", "done", "Skipped lyrics processing")
             lyrics = original_tags.get("lyrics", "")
+            lyrics_to_write = None
 
         # ── Step 5: LANGUAGE ──
         if sync_language:
@@ -358,29 +373,36 @@ async def fix_track(
                         language = row["language"] or ""
                 else:
                     language = row["language"] or ""
+            lang_to_write = language
             await notify("language", "done", f"Language: {language}" if language else "Language preserved")
         else:
             language = row["language"] or ""
+            lang_to_write = None
             await notify("language", "done", "Skipped language sync")
 
         # ── Step 6: WRITE ──
         await notify("write", "running")
         
-        # AGGRESSIVE RAW TAG JUNK PURGE
+        # AGGRESSIVE RAW TAG JUNK PURGE (strictly protects standard tags & lyrics)
         from backend.app.services.scanner import _check_junk
         raw_tags_to_purge = {}
         if purge_junk:
             for k, val in raw_before.items():
                 k_str = str(k)
-                v_str = str(val[0]) if isinstance(val, list) and val else str(val)
-                if _check_junk(k_str) or _check_junk(v_str):
-                    if k_str.lower() not in ["title", "artist", "album", "genre", "year", "composer", "comment", "language"]:
-                        raw_tags_to_purge[k_str] = ""
-                k_str = str(k)
-                v_str = str(val[0]) if isinstance(val, list) and val else str(val)
-                # Keep standard frames out of this, they are handled natively.
-                if _check_junk(k_str) or _check_junk(v_str):
-                    if k_str.lower() not in ["title", "artist", "album", "genre", "year", "composer", "comment", "language"]:
+                k_low = k_str.lower()
+                if k_str.startswith("APIC") or k_low in ("covr", "picture", "metadata_block_picture") or val == "__ALBUM_ART__":
+                    continue
+                if is_protected_standard_key(k_str):
+                    continue
+                vals = val if isinstance(val, list) else [val]
+                if _check_junk(k_str):
+                    raw_tags_to_purge[k_str] = ""
+                elif any(_check_junk(str(v)) for v in vals):
+                    if k_low in {"albumartist", "album_artist", "tpe2", "aart"}:
+                        cleaned_vals = [clean_value(str(v), k_str) for v in vals]
+                        cleaned_vals = [cv for cv in cleaned_vals if cv]
+                        raw_tags_to_purge[k_str] = cleaned_vals if isinstance(val, list) else (cleaned_vals[0] if cleaned_vals else "")
+                    else:
                         raw_tags_to_purge[k_str] = ""
         
         final_path = track_path
@@ -433,8 +455,8 @@ async def fix_track(
 
         # Write to file if tags or lyrics were modified or local rules applied
         should_write = (metadata_mode != "skip") or (lyrics_mode != "skip") or sync_language or purge_junk or clean_filenames
-        if should_write or (lyrics or not lyrics_only) or local_only:
-            success = write_tags(final_path, tags_to_write, lyrics, language, raw_tags=raw_tags_to_purge)
+        if should_write or local_only:
+            success = write_tags(final_path, tags_to_write, lyrics_to_write, lang_to_write, raw_tags=raw_tags_to_purge)
             if not success:
                 await notify("write", "error", "File system error.")
                 return {"success": False, "error": "Write failed"}
@@ -455,7 +477,7 @@ async def fix_track(
         # We need to unify the cleaned_tags for the "summary" view in history
         # Since cleaned_tags may contain raw Mutagen keys (like TIT2)
         from backend.app.services.local_cleaner import pre_clean_tags
-        final_summary = scan_file(final_path) # Most reliable way to get unified fields
+        final_summary = scan_file(final_path) or {} # Most reliable way to get unified fields
         
         changed_tags = {
             "title": final_summary.get("title", ""),
@@ -464,8 +486,8 @@ async def fix_track(
             "genre": final_summary.get("genre", ""),
             "year": final_summary.get("year", ""),
             "comment": final_summary.get("comment", ""),
-            "lyrics": lyrics,
-            "language": language,
+            "lyrics": final_summary.get("lyrics", lyrics),
+            "language": final_summary.get("language", language),
             "composer": final_summary.get("composer", ""),
         }
         
@@ -483,14 +505,18 @@ async def fix_track(
         final_genre = final_summary.get("genre") or cleaned_tags.get("genre") or original_tags.get("genre") or ""
         final_year = final_summary.get("year") or cleaned_tags.get("year") or original_tags.get("year") or ""
         final_composer = final_summary.get("composer") or cleaned_tags.get("composer") or original_tags.get("composer") or ""
+        final_comment = final_summary.get("comment", "")
+        final_language = final_summary.get("language") or language
 
-        has_lyr_val = 1 if (lyrics and lyrics.strip()) or final_summary.get("has_lyrics") else 0
-        lyr_src_val = "embedded" if has_lyr_val else ""
+        has_lyr_val = 1 if final_summary.get("has_lyrics") else 0
+        lyr_src_val = final_summary.get("lyrics_source", "embedded" if has_lyr_val else "")
+        has_junk_val = 1 if final_summary.get("has_junk") else 0
+        lyr_junk_val = 1 if final_summary.get("lyrics_has_junk") else 0
 
         await db.execute(
             f"""UPDATE tracks SET
-                title = ?, artist = ?, album = ?, genre = ?, year = ?, composer = ?,
-                has_lyrics = ?, lyrics_source = ?, lyrics = ?, language = ?, has_junk = 0, last_scanned = ?,
+                title = ?, artist = ?, album = ?, genre = ?, year = ?, composer = ?, comment = ?,
+                has_lyrics = ?, lyrics_source = ?, lyrics_has_junk = ?, lyrics = ?, language = ?, has_junk = ?, last_scanned = ?,
                 path = ?, filename = ?, raw_tags_json = ?,
                 {count_field} = {count_field} + 1, last_fix_type = ?,
                 last_fixed_at = ?, last_ai_fix_duration = ?
@@ -502,10 +528,13 @@ async def fix_track(
                 final_genre,
                 final_year,
                 final_composer,
+                final_comment,
                 has_lyr_val,
                 lyr_src_val,
+                lyr_junk_val,
                 "", # Stop saving lyrics to DB
-                language,
+                final_language,
+                has_junk_val,
                 time.strftime("%Y-%m-%d %H:%M:%S"),
                 final_path,
                 Path(final_path).name,
@@ -519,7 +548,7 @@ async def fix_track(
         await db.commit()
         await notify("write", "done")
 
-        return {"success": True, "track_id": track_id, "track_name": Path(final_path).name, "language": language, "has_lyrics": bool(lyrics.strip()), "duration": duration}
+        return {"success": True, "track_id": track_id, "track_name": Path(final_path).name, "language": final_language, "has_lyrics": bool(has_lyr_val), "duration": duration}
 
     except Exception as e:
         await notify("write", "error", str(e))
@@ -553,6 +582,17 @@ async def revert_track(history_id: int) -> dict:
                 original_tags[k] = prev_tags[k]
 
     lyrics = original_tags.pop("lyrics", "")
+    if not lyrics and raw_before:
+        for rk in ("lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric", "\xa9lyr"):
+            if raw_before.get(rk):
+                val = raw_before[rk]
+                lyrics = "\n".join(str(x) for x in val) if isinstance(val, list) else str(val)
+                break
+        if not lyrics:
+            for rk, rv in raw_before.items():
+                if str(rk).upper().startswith("USLT") and rv:
+                    lyrics = "\n".join(str(x) for x in rv) if isinstance(rv, list) else str(rv)
+                    break
     language = original_tags.pop("language", "")
 
     # Write original tags, lyrics, language, and raw_before back to the physical audio file
@@ -577,7 +617,7 @@ async def revert_track(history_id: int) -> dict:
     await db.execute(
         """UPDATE tracks SET
             title = ?, artist = ?, album = ?, genre = ?, year = ?, composer = ?, comment = ?,
-            has_lyrics = ?, language = ?, has_junk = ?, raw_tags_json = ?, last_scanned = ?
+            has_lyrics = ?, lyrics_source = ?, lyrics_has_junk = ?, language = ?, has_junk = ?, raw_tags_json = ?, last_scanned = ?
            WHERE path = ? OR id = ?""",
         (
             final_title,
@@ -587,7 +627,9 @@ async def revert_track(history_id: int) -> dict:
             final_year,
             final_composer,
             final_comment,
-            1 if final_lyrics else 0,
+            1 if (file_data and file_data.get("has_lyrics")) or final_lyrics else 0,
+            file_data.get("lyrics_source", "") if file_data else "",
+            1 if (file_data and file_data.get("lyrics_has_junk")) else 0,
             final_language,
             1 if (file_data and file_data.get("has_junk")) else 0,
             file_data.get("raw_tags_json", "{}") if file_data else "{}",

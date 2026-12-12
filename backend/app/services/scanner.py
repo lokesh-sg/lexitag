@@ -14,6 +14,11 @@ SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wma"
 # Legacy static patterns removed - System is now 100% data-driven via clean_rules in DB
 JUNK_PATTERNS = []
 
+_LYRICS_FRAME_KEYS = {"lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric", "\xa9lyr"}
+_GENRE_FRAME_KEYS = {"genre", "tcon", "\xa9gen"}
+_GENRE_WHITELIST_TERMS = {"soundtrack", "musical", "score", "background score", "classical", "pop", "jazz", "rock"}
+
+
 def _check_junk(text: str) -> bool:
     """Return True if text matches any junk pattern or web URL watermark."""
     if not text:
@@ -29,6 +34,20 @@ def _check_junk(text: str) -> bool:
     if _url_regex.search(text):
         return True
     
+    return False
+
+
+def _check_genre_junk(text: str) -> bool:
+    """Return True if genre contains a URL or a non-whitelisted junk signature."""
+    if not text:
+        return False
+    from backend.app.services.local_cleaner import get_junk_regex, _url_regex
+    if _url_regex.search(text):
+        return True
+    for m in get_junk_regex().finditer(text):
+        matched = m.group(0).strip().lower()
+        if matched and matched not in _GENRE_WHITELIST_TERMS:
+            return True
     return False
 
 
@@ -398,15 +417,25 @@ def scan_file(filepath: str) -> dict | None:
         tags_to_check = getattr(audio, 'tags', audio)
         if tags_to_check and hasattr(tags_to_check, 'items'):
             for key, val in tags_to_check.items():
-                if key.startswith("APIC") or key == "covr":
+                key_str = str(key)
+                key_lower = key_str.lower()
+                if key_str.startswith("APIC") or key_lower in ("covr", "metadata_block_picture"):
                     continue # Skip binary data
+                # Lyrics frames are evaluated by has_lyrics_junk() below to avoid false positives on sung words
+                if key_lower in _LYRICS_FRAME_KEYS or key_str.upper().startswith(("USLT", "SYLT")):
+                    continue
                 
-                # Check both key (some keys are junk themselves) and value
+                # Check both key (some keys are junk themselves) and ALL values in multi-value tags
                 try:
-                    val_str = str(val[0]) if isinstance(val, list) and len(val) > 0 else str(val)
-                    # For ID3 frames, the str() of the frame usually gives the text content
-                    # But some frames might need str(val.text[0]) or similar.
-                    if _check_junk(str(key)) or _check_junk(val_str):
+                    if isinstance(val, list):
+                        val_str = " ".join(str(x) for x in val)
+                    elif hasattr(val, "text") and isinstance(getattr(val, "text"), list):
+                        val_str = " ".join(str(x) for x in val.text)
+                    else:
+                        val_str = str(val)
+                    
+                    val_is_junk = _check_genre_junk(val_str) if key_lower in _GENRE_FRAME_KEYS else _check_junk(val_str)
+                    if _check_junk(key_str) or val_is_junk:
                         print(f"[scanner] JUNK FOUND in frame {key}: {val_str}")
                         has_junk = True
                         break
@@ -414,12 +443,12 @@ def scan_file(filepath: str) -> dict | None:
                     print(f"[scanner] Error checking frame {key}: {e}")
             
             # Additional check for RIFF INFO in WAV files
-            if fmt == "wav":
+            if fmt == "wav" and not has_junk:
                 try:
                     import mutagen.riff
                     info = mutagen.riff.INFO(filepath)
                     for rk, rv in info.items():
-                        rv_str = str(rv[0]) if isinstance(rv, list) and rv else str(rv)
+                        rv_str = " ".join(str(x) for x in rv) if isinstance(rv, list) else str(rv)
                         if _check_junk(rk) or _check_junk(rv_str):
                             print(f"[scanner] JUNK FOUND in RIFF INFO frame {rk}: {rv_str}")
                             has_junk = True
@@ -427,11 +456,11 @@ def scan_file(filepath: str) -> dict | None:
                 except Exception: pass
 
         if not has_junk:
-            # Final check on extracted standard tags just in case
+            # Final check on extracted standard tags (lyrics handled separately below, genre uses whitelist)
             has_junk = any(
                 _check_junk(tags.get(f, ""))
-                for f in ("title", "artist", "album", "genre", "comment", "lyrics", "composer")
-            )
+                for f in ("title", "artist", "album", "comment", "composer")
+            ) or _check_genre_junk(tags.get("genre", ""))
 
         # Check for tool/metadata header tags or promotional junk in lyrics
         from backend.app.services.local_cleaner import has_lyrics_junk

@@ -660,18 +660,23 @@ async def update_tracks(update: TrackUpdateModel):
 
         current_path = row["path"]
         validate_path(current_path)
-        
-        # Capture original tags for history
+        if not Path(current_path).exists():
+            errors.append(f"File not found on disk: {current_path}")
+            continue
+
+        # Capture live disk state so stale DB columns never resurrect cleared tags or wipe lyrics
+        disk_data = scan_file(current_path)
+        src = disk_data if disk_data else dict(row)
         original_tags = {
-            "title": row["title"],
-            "artist": row["artist"],
-            "album": row["album"],
-            "genre": row["genre"],
-            "year": row["year"],
-            "composer": row["composer"],
-            "comment": row["comment"],
-            "lyrics": row["lyrics"],
-            "language": row["language"]
+            "title": src.get("title", "") or "",
+            "artist": src.get("artist", "") or "",
+            "album": src.get("album", "") or "",
+            "genre": src.get("genre", "") or "",
+            "year": src.get("year", "") or "",
+            "composer": src.get("composer", "") or "",
+            "comment": src.get("comment", "") or "",
+            "lyrics": (disk_data.get("lyrics", "") if disk_data else "") or "",
+            "language": src.get("language", "") or "",
         }
         
         # Get raw tags for backup (if possible)
@@ -682,10 +687,6 @@ async def update_tracks(update: TrackUpdateModel):
             raw_before = raw_data.get("tags", {})
         except Exception:
             pass
-
-        if not Path(current_path).exists():
-            errors.append(f"File not found on disk: {current_path}")
-            continue
 
         path = current_path
         # Physical Migration Logic
@@ -721,18 +722,22 @@ async def update_tracks(update: TrackUpdateModel):
             else:
                 tags_to_write[k] = v
 
-        # Extract target values (supporting both top-level and nested tags)
+        # Extract target values (None preserves existing value untouched on disk)
         target_lyrics = update.lyrics if update.lyrics is not None else update.tags.get("lyrics")
         if is_bulk and (target_lyrics is None or target_lyrics == ""):
-            target_lyrics = original_tags.get("lyrics", "")
+            target_lyrics = None
+        elif not is_bulk and update.lyrics is None and "lyrics" not in update.tags:
+            target_lyrics = None
 
         target_lang = update.language if update.language is not None else update.tags.get("language")
         if is_bulk and (target_lang is None or target_lang == ""):
-            target_lang = original_tags.get("language", "")
+            target_lang = None
+        elif not is_bulk and update.language is None and "language" not in update.tags:
+            target_lang = None
 
         # Write to file
         try:
-            success = write_tags(path, tags_to_write, target_lyrics or "", target_lang or "", update.raw_tags)
+            success = write_tags(path, tags_to_write, target_lyrics, target_lang, update.raw_tags)
         except Exception as e:
             logger.error(f"[tracks] Exception writing tags to {path}: {e}")
             success = False
@@ -747,6 +752,13 @@ async def update_tracks(update: TrackUpdateModel):
             if target_lang is not None and target_lang != original_tags["language"]:
                 changed_tags["language"] = target_lang
 
+            raw_after_audit = {}
+            try:
+                from backend.app.services.scanner import fetch_raw_tags
+                raw_after_audit = fetch_raw_tags(path).get("tags", {})
+            except Exception:
+                raw_after_audit = update.raw_tags or {}
+
             # 1. Record History (Always, if writing bits to disk succeeded)
             await db.execute(
                 """INSERT INTO tag_history (track_id, track_path, original_tags, changed_tags, timestamp, raw_before, raw_after)
@@ -757,7 +769,7 @@ async def update_tracks(update: TrackUpdateModel):
                     json.dumps(changed_tags), 
                     timestamp,
                     json.dumps(raw_before),
-                    json.dumps(update.raw_tags or {})
+                    json.dumps(raw_after_audit)
                 )
             )
 
@@ -765,21 +777,22 @@ async def update_tracks(update: TrackUpdateModel):
             new_data = scan_file(path)
             
             if new_data:
-                # Update tracks table with fresh scan data
-                final_title = tags_to_write.get("title") or (new_data.get("title") or original_tags["title"])
-                final_artist = tags_to_write.get("artist") or (new_data.get("artist") or original_tags["artist"])
-                final_album = tags_to_write.get("album") or (new_data.get("album") or original_tags["album"])
-                final_genre = tags_to_write.get("genre") or (new_data.get("genre") or original_tags["genre"])
-                final_year = tags_to_write.get("year") or (new_data.get("year") or original_tags["year"])
-                final_composer = tags_to_write.get("composer") or (new_data.get("composer") or original_tags["composer"])
-                final_comment = tags_to_write.get("comment") or (new_data.get("comment") or original_tags["comment"])
-                final_lang = target_lang if target_lang is not None else (new_data.get("language") or original_tags["language"])
-                has_lyr = 1 if (target_lyrics and target_lyrics.strip()) else 0
+                # Update tracks table directly from fresh disk scan so cleared fields stay cleared
+                final_title = new_data.get("title", "")
+                final_artist = new_data.get("artist", "")
+                final_album = new_data.get("album", "")
+                final_genre = new_data.get("genre", "")
+                final_year = new_data.get("year", "")
+                final_composer = new_data.get("composer", "")
+                final_comment = new_data.get("comment", "")
+                final_lang = new_data.get("language", "")
+                has_lyr = 1 if new_data.get("has_lyrics") else 0
+                lyr_source = new_data.get("lyrics_source", "")
 
                 await db.execute(
                     """UPDATE tracks SET
                         title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                        has_lyrics=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, bitrate=?, last_scanned=?,
+                        has_lyrics=?, lyrics_source=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, bitrate=?, last_scanned=?,
                         path=?, filename=?, raw_tags_json=?,
                         local_fix_count = local_fix_count + 1,
                         last_fix_type='manual',
@@ -794,6 +807,7 @@ async def update_tracks(update: TrackUpdateModel):
                         final_composer,
                         final_comment,
                         has_lyr,
+                        lyr_source,
                         "", # Lyrics are not stored in database
                         1 if new_data.get("lyrics_has_junk", False) else 0,
                         final_lang,
@@ -815,7 +829,8 @@ async def update_tracks(update: TrackUpdateModel):
                 final_composer = update.tags["composer"] if ("composer" in update.tags and update.tags["composer"] is not None) else original_tags["composer"]
                 final_comment = update.tags["comment"] if ("comment" in update.tags and update.tags["comment"] is not None) else original_tags["comment"]
                 final_lang = target_lang if target_lang is not None else original_tags["language"]
-                has_lyr = 1 if (target_lyrics and target_lyrics.strip()) else 0
+                effective_lyrics = original_tags["lyrics"] if target_lyrics is None else target_lyrics
+                has_lyr = 1 if (effective_lyrics and effective_lyrics.strip()) else 0
 
                 await db.execute(
                     """UPDATE tracks SET
@@ -872,20 +887,29 @@ async def local_fix_tracks(update: LocalFixRequest):
             continue
 
         # 2. Extract and Deep-Clean tags using Local Heuristics
-        from backend.app.services.local_cleaner import pre_clean_tags, clean_value, standardize_lrc
+        from backend.app.services.local_cleaner import pre_clean_tags, clean_value, standardize_lrc, is_protected_standard_key
         from backend.app.services.scanner import fetch_raw_tags, _check_junk, find_sidecar_lrc
         
         raw_before_audit = fetch_raw_tags(path).get("tags", {})
         
-        # AGGRESSIVE RAW TAG JUNK PURGE
-        # Deliberately locate custom raw fields with junk and pass them as deletions
+        # AGGRESSIVE RAW TAG JUNK PURGE (strictly protects standard fields & lyrics)
         raw_tags_to_purge = {}
         for k_raw, val_raw in raw_before_audit.items():
             k_str = str(k_raw)
-            v_str = str(val_raw[0]) if isinstance(val_raw, list) and val_raw else str(val_raw)
-            if _check_junk(k_str) or _check_junk(v_str):
-                # Standard fields are already handled by the cleaned dictionary
-                if k_str.lower() not in ["title", "artist", "album", "genre", "year", "composer", "comment", "language"]:
+            k_low = k_str.lower()
+            if k_str.startswith("APIC") or k_low in ("covr", "picture", "metadata_block_picture") or val_raw == "__ALBUM_ART__":
+                continue
+            if is_protected_standard_key(k_str):
+                continue
+            vals = val_raw if isinstance(val_raw, list) else [val_raw]
+            if _check_junk(k_str):
+                raw_tags_to_purge[k_str] = ""
+            elif any(_check_junk(str(v)) for v in vals):
+                if k_low in {"albumartist", "album_artist", "tpe2", "aart"}:
+                    cleaned_vals = [clean_value(str(v), k_str) for v in vals]
+                    cleaned_vals = [cv for cv in cleaned_vals if cv]
+                    raw_tags_to_purge[k_str] = cleaned_vals if isinstance(val_raw, list) else (cleaned_vals[0] if cleaned_vals else "")
+                else:
                     raw_tags_to_purge[k_str] = ""
         
         raw_tags = {
@@ -899,52 +923,42 @@ async def local_fix_tracks(update: LocalFixRequest):
         }
         tags = pre_clean_tags(raw_tags)
         
-        # Also clean and standardize lyrics if present
+        # Also clean and standardize lyrics if present (None preserves existing if empty)
         raw_lyrics = file_data.get("lyrics", "") or find_sidecar_lrc(path)
-        clean_lyrics = ""
-        if raw_lyrics:
-            clean_lyrics = standardize_lrc(raw_lyrics)
+        clean_lyrics = standardize_lrc(raw_lyrics) if raw_lyrics else None
+        lang_to_write = file_data.get("language") or None
+
+        original_tags = {
+            "title": file_data.get("title", ""),
+            "artist": file_data.get("artist", ""),
+            "album": file_data.get("album", ""),
+            "genre": file_data.get("genre", ""),
+            "year": file_data.get("year", ""),
+            "composer": file_data.get("composer", ""),
+            "comment": file_data.get("comment", ""),
+            "lyrics": raw_lyrics or "",
+            "language": file_data.get("language", ""),
+        }
         
         # 3. Write back with standardized tagger
         success = write_tags(
             path, 
             tags, 
             clean_lyrics, 
-            file_data.get("language", ""),
+            lang_to_write,
             raw_tags=raw_tags_to_purge
         )
         
         if success:
             # Record History and Re-scan to update DB
             try:
-                from backend.app.services.scanner import fetch_raw_tags
                 import time, json
-                
-                # Fetch original tags for history before re-scan
-                cursor = await db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,))
-                orig_row = await cursor.fetchone()
-                original_tags = {
-                    "title": orig_row["title"],
-                    "artist": orig_row["artist"],
-                    "album": orig_row["album"],
-                    "genre": orig_row["genre"],
-                    "year": orig_row["year"],
-                    "composer": orig_row["composer"],
-                    "comment": orig_row["comment"],
-                    "lyrics": orig_row["lyrics"],
-                    "language": orig_row["language"]
-                }
-                
-                raw_before = {}
-                try:
-                    raw_data = fetch_raw_tags(path)
-                    raw_before = raw_data.get("tags", {})
-                except Exception: pass
-
                 new_data = scan_file(path)
                 if new_data:
                     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
                     changed_tags = {k: v for k, v in tags.items() if v != original_tags.get(k)}
+                    if clean_lyrics is not None and clean_lyrics != original_tags["lyrics"]:
+                        changed_tags["lyrics"] = clean_lyrics
                     
                     # Record history
                     raw_after_audit = fetch_raw_tags(path).get("tags", {})
@@ -956,7 +970,7 @@ async def local_fix_tracks(update: LocalFixRequest):
                             json.dumps(original_tags), 
                             json.dumps(changed_tags), 
                             timestamp,
-                            json.dumps(raw_before),
+                            json.dumps(raw_before_audit),
                             json.dumps(raw_after_audit)
                         )
                     )
@@ -965,7 +979,7 @@ async def local_fix_tracks(update: LocalFixRequest):
                     await db.execute(
                         """UPDATE tracks SET
                             title=?, artist=?, album=?, genre=?, year=?, composer=?, comment=?,
-                            has_lyrics=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, last_scanned=?,
+                            has_lyrics=?, lyrics_source=?, lyrics=?, lyrics_has_junk=?, language=?, has_junk=?, last_scanned=?,
                             local_fix_count = local_fix_count + 1, last_fix_type = 'local',
                             last_fixed_at=?, raw_tags_json=?
                            WHERE id=?""",
@@ -974,6 +988,7 @@ async def local_fix_tracks(update: LocalFixRequest):
                             new_data["genre"], new_data["year"], new_data["composer"],
                             new_data["comment"],
                             1 if new_data["has_lyrics"] else 0,
+                            new_data.get("lyrics_source", ""),
                             "", # Stop saving lyrics to DB
                             1 if new_data.get("lyrics_has_junk") else 0,
                             new_data["language"],

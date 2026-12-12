@@ -6,6 +6,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.9] — 2026-12-12 (Build 20261212)
+
+### Fixed
+- **Bulk & Single Edit Lyrics Preservation (`tracks.py`, `tagger.py`, `TrackMetadataModal.jsx`)** — Prevented bulk and partial tag edits from overwriting or deleting embedded lyrics (`LYRICS` / `USLT` / `SYLT` / `©lyr`) and language tags by reading live disk state and treating `None` consistently as preserve-untouched inside `write_tags()`.
+- **Protected Standard & Lyrics Frames During Junk Purge (`fixer.py`, `tracks.py`, `local_cleaner.py`, `tagger.py`)** — Added `is_protected_standard_key()` and `_is_lyrics_raw_key()` guards so `raw_tags_to_purge` never deletes standard metadata frames (`TIT2`, `TALB`, `COMM`, etc.) or freshly cleaned lyrics frames when sweeping non-standard junk tags.
+- **Stale Comment Resurrection & Accurate Post-Fix Junk Status (`fixer.py`, `tracks.py`, `TrackMetadataModal.jsx`)** — Synced `comment`, `has_junk`, `lyrics_has_junk`, `has_lyrics`, and `lyrics_source` from live disk scans after every fix or edit instead of hardcoding `has_junk = 0` or leaving stale SQLite comment values.
+- **Complete Local Junk Sweeping & False-Positive Prevention (`local_cleaner.py`, `scanner.py`, `fixer.py`)** — Fixed `settings.db_path` in `load_dynamic_patterns_sync()`, added automatic `\b...\b` word-boundary protection for short plain-text rules (`len <= 5`), enabled full canonical field cleaning in local mode across FLAC/MP3/M4A/WAV, improved multi-value list tag scanning and genre whitelisting, and expanded `clean_movie_references()` to apply dynamic soundtrack rules and strip parenthetical soundtrack markers before release suffixes like `- EP`.
+
+### Changed
+- **History Revert Recovery (`fixer.py`)** — Enhanced `revert_track()` to recover embedded lyrics from `raw_before` when `original_tags` lacks lyrics and refresh `lyrics_has_junk` and `lyrics_source` from live disk scans.
+
+---
+
 ## [0.1.9] — 2026-11-05 (Build 20261105)
 
 ### Security & Dependency Maintenance

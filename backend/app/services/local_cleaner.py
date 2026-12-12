@@ -19,41 +19,60 @@ _dynamic_junk_patterns = []
 _dynamic_soundtrack_patterns = []
 _dynamic_junk_regex = None
 
+def _compile_dynamic_patterns(rows):
+    """Compile categorized cleanup patterns from database rows with short-word boundary safety."""
+    global _dynamic_junk_patterns, _dynamic_soundtrack_patterns, _dynamic_junk_regex
+    _dynamic_junk_patterns = []
+    _dynamic_soundtrack_patterns = []
+
+    for row in rows:
+        raw_p = (row["pattern"] or "").strip()
+        if not raw_p:
+            continue
+        is_reg = bool(row["is_regex"])
+        if not is_reg:
+            escaped = re.escape(raw_p)
+            # Short alphanumeric plain-text rules (e.g. HQ, OST, BGM) need word boundaries
+            # so they don't match substrings inside longer words.
+            if len(raw_p) <= 5 and raw_p.isalnum():
+                p = fr"\b{escaped}\b"
+            else:
+                p = escaped
+        else:
+            p = raw_p
+
+        # Validate regex before including it so a bad DB rule cannot break compilation
+        try:
+            re.compile(p, re.IGNORECASE)
+        except re.error:
+            p = re.escape(raw_p)
+
+        if row["category"] == "soundtrack":
+            _dynamic_soundtrack_patterns.append(p)
+        else:
+            _dynamic_junk_patterns.append(p)
+
+    # 1. CONSTRUCTION OF JUNK REGEX (The 'Alert' list)
+    # ONLY includes 'junk' category. 'soundtrack' category is for cleaning, not flagging.
+    junk_only_patterns = JUNK_PATTERNS + _dynamic_junk_patterns
+    unique_junk_patterns = sorted(list(set(junk_only_patterns)), key=len, reverse=True)
+
+    if unique_junk_patterns:
+        _dynamic_junk_regex = re.compile("|".join(unique_junk_patterns), re.IGNORECASE)
+    else:
+        # Fallback to a pattern that NEVER matches anything
+        _dynamic_junk_regex = re.compile(r"$^")
+
+
 async def load_dynamic_patterns():
     """Load cleanup patterns from the database, categorized and escaped."""
-    global _dynamic_junk_patterns, _dynamic_soundtrack_patterns, _dynamic_junk_regex
+    global _dynamic_junk_regex
     from backend.app.database import get_db
     try:
         db = await get_db()
         cursor = await db.execute("SELECT pattern, category, is_regex FROM cleanup_patterns")
         rows = await cursor.fetchall()
-        
-        _dynamic_junk_patterns = []
-        _dynamic_soundtrack_patterns = []
-        
-        for row in rows:
-            p = row["pattern"]
-            is_reg = bool(row["is_regex"])
-            # Escape if not already marked as regex
-            if not is_reg:
-                p = re.escape(p)
-            
-            if row["category"] == "soundtrack":
-                _dynamic_soundtrack_patterns.append(p)
-            else:
-                _dynamic_junk_patterns.append(p)
-
-        # 1. CONSTRUCTION OF JUNK REGEX (The 'Alert' list)
-        # ONLY includes 'junk' category. 'soundtrack' category is for cleaning, not flagging.
-        junk_only_patterns = JUNK_PATTERNS + _dynamic_junk_patterns
-        unique_junk_patterns = sorted(list(set(junk_only_patterns)), key=len, reverse=True)
-        
-        if unique_junk_patterns:
-            _dynamic_junk_regex = re.compile("|".join(unique_junk_patterns), re.IGNORECASE)
-        else:
-            # Fallback to a pattern that NEVER matches anything
-            _dynamic_junk_regex = re.compile(r"$^")
-            
+        _compile_dynamic_patterns(rows)
     except Exception as e:
         import logging
         logging.error(f"[local_cleaner] Failed to load dynamic patterns: {e}")
@@ -61,38 +80,17 @@ async def load_dynamic_patterns():
 
 def load_dynamic_patterns_sync():
     """Synchronous fallback to load cleanup patterns from SQLite if not loaded asynchronously."""
-    global _dynamic_junk_patterns, _dynamic_soundtrack_patterns, _dynamic_junk_regex
+    global _dynamic_junk_regex
     try:
         import sqlite3
         from backend.app.config import settings
-        con = sqlite3.connect(settings.DATABASE_PATH)
+        con = sqlite3.connect(settings.db_path)
         con.row_factory = sqlite3.Row
         cur = con.cursor()
         cur.execute("SELECT pattern, category, is_regex FROM cleanup_patterns")
         rows = cur.fetchall()
         con.close()
-
-        _dynamic_junk_patterns = []
-        _dynamic_soundtrack_patterns = []
-
-        for row in rows:
-            p = row["pattern"]
-            is_reg = bool(row["is_regex"])
-            if not is_reg:
-                p = re.escape(p)
-
-            if row["category"] == "soundtrack":
-                _dynamic_soundtrack_patterns.append(p)
-            else:
-                _dynamic_junk_patterns.append(p)
-
-        junk_only_patterns = JUNK_PATTERNS + _dynamic_junk_patterns
-        unique_junk_patterns = sorted(list(set(junk_only_patterns)), key=len, reverse=True)
-
-        if unique_junk_patterns:
-            _dynamic_junk_regex = re.compile("|".join(unique_junk_patterns), re.IGNORECASE)
-        else:
-            _dynamic_junk_regex = re.compile(r"$^")
+        _compile_dynamic_patterns(rows)
     except Exception as e:
         import logging
         logging.error(f"[local_cleaner] Failed to synchronously load patterns: {e}")
@@ -104,6 +102,24 @@ def get_junk_regex():
     if _dynamic_junk_regex is None:
         load_dynamic_patterns_sync()
     return _dynamic_junk_regex
+
+# Protected standard metadata & lyrics frames that must never be blindly deleted via raw_tags_to_purge
+_PROTECTED_STANDARD_KEYS = {
+    "title", "artist", "album", "genre", "year", "date", "composer", "comment",
+    "language", "language_full", "lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric",
+    "tit2", "tpe1", "talb", "tcon", "tdrc", "tyer", "tcom", "tlan", "uslt", "sylt", "comm",
+    "\xa9nam", "\xa9art", "\xa9alb", "\xa9gen", "\xa9day", "\xa9wrt", "\xa9cmt", "\xa9lyr", "\xa9lan",
+    "txxx:language", "----:com.apple.itunes:language",
+}
+
+
+def is_protected_standard_key(key: str) -> bool:
+    """Return True if key represents a standard metadata or lyrics frame handled natively by tagger."""
+    if not key:
+        return False
+    kl = str(key).strip().lower()
+    return kl in _PROTECTED_STANDARD_KEYS or kl.startswith(("uslt", "sylt", "comm"))
+
 
 # Frames that are ALMOST CERTAINLY junk if they contain a URL or Promo junk
 JUNK_PRONE_FRAMES = {
@@ -287,19 +303,27 @@ def clean_value(val: str, key: str = None) -> str:
             return ""
         
     # Rule 3: Substring reduction (Aggressive for junk-prone frames, conservative for titles)
-    if current_junk_regex.search(val_strip):
+    if current_junk_regex.search(val_strip) or _url_regex.search(val_strip):
         # For non-title frames, we can be more aggressive
         # For titles, we only strip at word boundaries or if it's a known promo phrase
-        is_title = key and any(x in key.lower() for x in ["title", "tit2"])
+        is_title = key and any(x in key.lower() for x in ["title", "tit2", "\xa9nam"])
         
         cleaned = val_strip
         if is_title:
-            # For titles, only remove URLs and very specific promo phrases at the end
-            # Don't use the massive global regex for 'sub' on titles
+            # For titles, strip URLs, trailing promo phrases, and bounded dynamic junk rules safely
             cleaned = _url_regex.sub("", cleaned).strip()
-            # Remove trailing junk patterns only
             for pattern in [r"\s+[\-\:].*$", r"\(?Official\s+Video\)?", r"\(?HQ\)?", r"\(?Lyrics\)?"]:
-                cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE).strip()
+                candidate = re.sub(pattern, "", cleaned, flags=re.IGNORECASE).strip()
+                if candidate:
+                    cleaned = candidate
+            junk_list = sorted(list(set(JUNK_PATTERNS + _dynamic_junk_patterns)), key=len, reverse=True)
+            if junk_list:
+                junk_str = "|".join(junk_list)
+                # Strip bracketed/parenthesized custom junk patterns first, then word-bounded matches
+                candidate = re.sub(fr"[\(\[]\s*(?:{junk_str})\s*[\)\]]", "", cleaned, flags=re.IGNORECASE).strip()
+                candidate = re.sub(fr"\b(?:{junk_str})\b", "", candidate, flags=re.IGNORECASE).strip()
+                if candidate:
+                    cleaned = candidate
         else:
             # For other frames, use the dynamic junk regex
             total_patterns = JUNK_PATTERNS + _dynamic_junk_patterns + _dynamic_soundtrack_patterns
@@ -310,12 +334,14 @@ def clean_value(val: str, key: str = None) -> str:
                 # do a fallback un-bounded replacement of custom patterns and pure URLs
                 for custom_p in _dynamic_junk_patterns:
                     cleaned = re.sub(custom_p, "", cleaned, flags=re.IGNORECASE).strip()
-                cleaned = _url_regex.sub("", cleaned).strip()
+            cleaned = _url_regex.sub("", cleaned).strip()
 
         # Clean up punctuation artifacts
         cleaned = re.sub(r"[\s\-:._|]+$", "", cleaned).strip()
         cleaned = re.sub(r"^[\s\-:._|]+", "", cleaned).strip()
         cleaned = re.sub(r"\(\s*\)", "", cleaned).strip()
+        cleaned = re.sub(r"\[\s*\]", "", cleaned).strip()
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
         
         # 214: Final safety check: if we stripped EVERYTHING but the original had content,
         # and it wasn't a junk-prone frame, keep the original (minus basic whitespace)
@@ -334,8 +360,11 @@ def clean_value(val: str, key: str = None) -> str:
     return val_strip
 
 def clean_movie_references(tags: dict) -> dict:
-    title_keys = ["title", "TIT2", "TITLE"]
-    album_keys = ["album", "TALB", "ALBUM"]
+    # Ensure dynamic soundtrack patterns are loaded from SQLite
+    get_junk_regex()
+
+    title_keys = ["title", "TIT2", "TITLE", "\xa9nam"]
+    album_keys = ["album", "TALB", "ALBUM", "\xa9alb"]
     
     target_keys = title_keys + album_keys
     
@@ -349,14 +378,19 @@ def clean_movie_references(tags: dict) -> dict:
         r"\(?BGM\)?",
         r"OST",
     ]
+    combined_patterns = sorted(list(set(movie_suffixes + _dynamic_soundtrack_patterns)), key=len, reverse=True)
     
     for k in target_keys:
         if tags.get(k):
             val = str(tags[k]).strip()
             
-            # For titles, we only remove these if they are at the end or in brackets
-            for pattern in movie_suffixes:
-                # Use word boundaries and only match at the end or in parentheses
+            for pattern in combined_patterns:
+                # 1. Strip parenthetical or bracketed soundtrack markers anywhere (e.g. "Album Name (Original Motion Picture Soundtrack) - EP")
+                bracketed_p = fr"[\s\-\(]*[\(\[]\s*{pattern}\s*[\)\]]"
+                new_val = re.sub(bracketed_p, "", val, flags=re.IGNORECASE).strip()
+                if new_val:
+                    val = new_val
+                # 2. Strip trailing soundtrack markers
                 suffix_p = fr"[\s\-\(]+{pattern}[\s\)]*$"
                 new_val = re.sub(suffix_p, "", val, flags=re.IGNORECASE).strip()
                 if new_val: # Only apply if it doesn't empty the string
@@ -365,6 +399,8 @@ def clean_movie_references(tags: dict) -> dict:
             val = re.sub(r"[\s\-:._|]+$", "", val).strip()
             val = re.sub(r"^[\s\-:._|]+", "", val).strip()
             val = re.sub(r"\(\s*\)", "", val).strip()
+            val = re.sub(r"\[\s*\]", "", val).strip()
+            val = re.sub(r"\s{2,}", " ", val).strip()
             
             tags[k] = val
 

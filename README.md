@@ -191,6 +191,6 @@ Settings can be configured via `.env` or directly in the web UI under **Settings
 
 See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
-**Latest Release: [v0.1.9 (Build 20261105)](CHANGELOG.md#019--2026-11-05-build-20261105)** — Dynamic Lyrics Header Cleaning, Junk Warning Indicators, Cleanup Rules Educational Guide & Search, and Live Watch Auto-Refresh.
+**Latest Release: [v0.1.9 (Build 20261212)](CHANGELOG.md#019--2026-12-12-build-20261212)** — Lyrics Preservation on Bulk/Local Edits, Complete Local Junk Sweeping, Protected Standard Frames, and Accurate Post-Fix Tag Sync.
 
 

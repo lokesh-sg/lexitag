@@ -163,15 +163,23 @@ def append_language_genre(file_path, language_word):
         _log(f"Error appending native language genre to {file_path}: {e}")
         return False
 
-def write_tags(filepath: str, tags: dict, lyrics: str = "", language: str = "", raw_tags: dict = None) -> bool:
+def _is_lyrics_raw_key(key: str) -> bool:
+    """Return True if raw tag key targets lyrics data."""
+    if not key:
+        return False
+    kl = str(key).strip().lower()
+    return kl in {"lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric", "\xa9lyr"} or kl.startswith(("uslt", "sylt"))
+
+
+def write_tags(filepath: str, tags: dict, lyrics: str | None = None, language: str | None = None, raw_tags: dict = None) -> bool:
     """
     Write metadata back to an audio file.
 
     Args:
         filepath: Path to the audio file.
         tags: Dict with keys: title, artist, album, genre, year, comment, composer.
-        lyrics: Lyrics text to embed.
-        language: ISO 639-1 language code.
+        lyrics: Lyrics text to embed. Pass None to preserve existing lyrics untouched.
+        language: ISO language code. Pass None to preserve existing language untouched.
         raw_tags: Dict of raw tag keys and values to write directly.
 
     Returns:
@@ -348,8 +356,10 @@ def _apply_id3_frames(id3: ID3, tags: dict, lyrics: str, language: str, raw_tags
         
         for key, val in raw_tags.items():
             # If we're writing a new value, skip standard mapped frames to avoid double-writes
-            # But if we're DELETING (val is empty), allow purging standard frames too!
+            # But if we're DELETING (val is empty), allow purging non-lyrics frames too!
             is_deletion = val == "" or val == [] or val is None
+            if is_deletion and _is_lyrics_raw_key(key) and (lyrics is None or bool(lyrics)):
+                continue
             if not is_deletion:
                 if key in HUMAN_KEYS or any(key.startswith(s) for s in STANDARD_FRAMES):
                     continue
@@ -684,8 +694,8 @@ def _write_flac(filepath: str, tags: dict, lyrics: str, language: str, raw_tags:
                 if k in audio: del audio[k]
     
     if lyrics is not None:
-        for k in ["lyrics", "unsyncedlyrics", "lyric"]:
-            if k in audio.tags:
+        for k in list(audio.tags.keys()):
+            if k.lower() in {"lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric"}:
                 del audio.tags[k]
         if lyrics:
             audio.tags["LYRICS"] = lyrics
@@ -699,8 +709,10 @@ def _write_flac(filepath: str, tags: dict, lyrics: str, language: str, raw_tags:
         ID3_SYNONYMS = {"TIT2", "TPE1", "TALB", "TCON", "TDRC", "TCOM", "TLAN", "USLT", "COMM"}
         for key, val in raw_tags.items():
             # If we're writing a new value, skip standard mapped frames to avoid double-writes
-            # But if we're DELETING (val is empty), allow purging standard frames too!
+            # But if we're DELETING (val is empty), allow purging non-lyrics frames too!
             is_deletion = val == "" or val == [] or val is None
+            if is_deletion and _is_lyrics_raw_key(key) and (lyrics is None or bool(lyrics)):
+                continue
             if not is_deletion:
                 if key.lower() in standard_keys or key in ID3_SYNONYMS or key == "suggested_filename":
                     continue
@@ -771,17 +783,26 @@ def _write_mp4(filepath: str, tags: dict, lyrics: str, language: str, raw_tags: 
         if lyrics:
             audio["\xa9lyr"] = [lyrics]
             
-    if language is not None: 
-        lang_code = _get_lang_code(language)
-        audio["\xa9lan"] = [lang_code]
-        if len(language) > 3:
-            audio["----:com.apple.iTunes:Language"] = [MP4FreeForm(language.encode('utf-8'))]
+    if language is not None:
+        if language:
+            lang_code = _get_lang_code(language)
+            audio["\xa9lan"] = [lang_code]
+            if len(language) > 3:
+                audio["----:com.apple.iTunes:Language"] = [MP4FreeForm(language.encode('utf-8'))]
+        else:
+            for k in ["\xa9lan", "----:com.apple.iTunes:Language"]:
+                if k in audio:
+                    del audio[k]
             
     v_comp = tags.get("composer") if tags.get("composer") is not None else raw_tags.get("\xa9wrt")
     if v_comp is not None: audio["\xa9wrt"] = [_flatten_tag(v_comp)]
     
     v_cmt = tags.get("comment") if tags.get("comment") is not None else raw_tags.get("\xa9cmt")
-    if v_cmt is not None: audio["\xa9cmt"] = [_flatten_tag(v_cmt)]
+    if v_cmt == "":
+        if "\xa9cmt" in audio:
+            del audio["\xa9cmt"]
+    elif v_cmt is not None:
+        audio["\xa9cmt"] = [_flatten_tag(v_cmt)]
 
     # 2. Raw atoms
     if raw_tags:
@@ -789,6 +810,8 @@ def _write_mp4(filepath: str, tags: dict, lyrics: str, language: str, raw_tags: 
         ID3_SYNONYMS = {"TIT2", "TPE1", "TALB", "TCON", "TDRC", "TCOM", "TLAN", "USLT", "COMM"}
         for key, val in raw_tags.items():
             is_deletion = val == "" or val == [] or val is None
+            if is_deletion and _is_lyrics_raw_key(key) and (lyrics is None or bool(lyrics)):
+                continue
             if not is_deletion:
                 if key in standard_keys or key in ID3_SYNONYMS or key == "suggested_filename":
                     continue

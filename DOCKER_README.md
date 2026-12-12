@@ -1,4 +1,4 @@
-# LexiTag (v0.1.9 — Build 20261105)
+# LexiTag (v0.1.9 — Build 20261212)
 
 **Self-Hosted Music Metadata, Lyrics, and Artwork Manager**
 
@@ -47,7 +47,8 @@ services:
 - **Artwork Search**: Cover art lookup across Apple Music, Deezer, Discogs, Wikipedia, MusicBrainz, and Cover Art Archive with exact album/year matching.
 - **Media Server Artwork Synchronization**: Synchronizes folder-level images (`cover.jpg`, `folder.jpg`) alongside embedded audio tags for Navidrome and Jellyfin compatibility.
 - **Tag & Lyrics Enrichment**: Cleans titles, artists, albums, genres, release years, and fetches synced or plain lyrics (including regional & soundtrack releases).
-- **History & Revert System**: Retains manual edits during scans and provides 1-click history restoration across all supported audio formats.
+- **Comprehensive Local Junk Sweeping & Lyrics Protection**: Automatically sweeps multi-value metadata, comments, and non-standard custom frames while strictly preserving embedded lyrics (`LYRICS` / `USLT` / `SYLT` / `©lyr`) and standard tags during bulk edits, local fixes, and history reverts.
+- **History & Revert System**: Retains manual edits during scans and provides 1-click history restoration across all supported audio formats with automatic embedded lyrics recovery.
 - **Multi-Format Audio Support**: Full ID3, Vorbis, MP4 atom, and WAV RIFF tag scanning and writing for MP3, FLAC, M4A, and WAV files.
 
 ---

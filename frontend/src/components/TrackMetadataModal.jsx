@@ -165,17 +165,26 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
           
           const tags = raw.tags || {};
           setRawTags(tags);
+
+          const flattenTag = (v) => (Array.isArray(v) ? v.join('; ') : (v ?? ''));
+          const hasRawKeys = Object.keys(tags).length > 0;
+          const diskCommentKey = Object.keys(tags).find((k) =>
+            ['comment', 'comm::eng', '\xa9cmt'].includes(k.toLowerCase()) || k.toUpperCase().startsWith('COMM:')
+          );
+          const resolvedComment = hasRawKeys
+            ? (diskCommentKey ? flattenTag(tags[diskCommentKey]) : '')
+            : (trackRecord.comment || '');
           
           setFormData({
-            title: trackRecord.title || tags['TIT2'] || '',
-            artist: trackRecord.artist || tags['TPE1'] || '',
-            album: trackRecord.album || tags['TALB'] || '',
-            genre: trackRecord.genre || tags['TCON'] || '',
-            year: trackRecord.year || tags['TDRC'] || '',
-            composer: trackRecord.composer || tags['TCOM'] || '',
-            comment: trackRecord.comment || tags['COMM::eng'] || '',
+            title: trackRecord.title || flattenTag(tags['TIT2']) || '',
+            artist: trackRecord.artist || flattenTag(tags['TPE1']) || '',
+            album: trackRecord.album || flattenTag(tags['TALB']) || '',
+            genre: trackRecord.genre || flattenTag(tags['TCON']) || '',
+            year: trackRecord.year || flattenTag(tags['TDRC']) || '',
+            composer: trackRecord.composer || flattenTag(tags['TCOM']) || '',
+            comment: resolvedComment,
             lyrics: lyricsRes.lyrics || '',
-            language: trackRecord.language || tags['TLAN'] || '',
+            language: trackRecord.language || flattenTag(tags['TLAN']) || '',
             newPath: trackRecord.path || '',
           });
           
@@ -273,8 +282,8 @@ export default function TrackMetadataModal({ tracks, onClose, onUpdated, initial
           composer: formData.composer,
           comment: formData.comment,
         }, 
-        formData.lyrics, 
-        formData.language, 
+        isBulk ? (formData.lyrics ? formData.lyrics : null) : formData.lyrics, 
+        isBulk ? (formData.language ? formData.language : null) : formData.language, 
         isBulk ? null : rawTags,
         isBulk ? null : formData.newPath
       );
